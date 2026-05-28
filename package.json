@@ -1,0 +1,20 @@
+{
+  "name": "cc-switch-web",
+  "version": "1.0.0",
+  "description": "Web-based Claude Code configuration manager for multi-machine environments",
+  "private": true,
+  "scripts": {
+    "dev": "node server/index.js",
+    "build": "cd client && npm run build",
+    "start": "node server/index.js",
+    "setup": "bash setup.sh"
+  },
+  "keywords": ["claude-code", "config-manager", "ssh", "multi-machine"],
+  "author": "liuwu",
+  "license": "MIT",
+  "dependencies": {
+    "express": "^4.18.2",
+    "cors": "^2.8.5",
+    "ssh2": "^1.15.0"
+  }
+}
