@@ -2,14 +2,10 @@ const express = require('express');
 const router = express.Router();
 const { getMachine } = require('../machines');
 const { exec } = require('../ssh');
-const { validateName } = require('../middleware');
+const { validateName, shellEscape } = require('../middleware');
 
 router.param('id', validateName);
 router.param('name', validateName);
-
-function shellEscape(s) {
-  return s.replace(/'/g, "'\\''");
-}
 
 // POST /api/machines/:id/switch/:name — switch to a profile
 router.post('/:id/switch/:name', async (req, res) => {

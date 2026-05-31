@@ -2,16 +2,11 @@ const express = require('express');
 const router = express.Router();
 const { getMachine, loadConfig } = require('../machines');
 const { exec, fixEncoding } = require('../ssh');
-const { validateName } = require('../middleware');
+const { validateName, shellEscape } = require('../middleware');
 
 // Apply validateName to all routes with :id or :name params
 router.param('id', validateName);
 router.param('name', validateName);
-
-// Helper: escape a string for safe use in single-quoted shell argument
-function shellEscape(s) {
-  return s.replace(/'/g, "'\\''");
-}
 
 // GET /api/machines/:id/profiles — list profiles + active profile
 router.get('/:id/profiles', async (req, res) => {

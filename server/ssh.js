@@ -44,7 +44,9 @@ function buildConnectOpts(machine) {
     if (machine.keyPath) {
       try {
         opts.privateKey = fs.readFileSync(machine.keyPath);
-      } catch {}
+      } catch {
+        console.debug(`SSH key not found at specified path: ${machine.keyPath}`);
+      }
     }
     // Try default key paths if no key loaded yet
     if (!opts.privateKey) {
@@ -54,7 +56,9 @@ function buildConnectOpts(machine) {
             opts.privateKey = fs.readFileSync(keyPath);
             break;
           }
-        } catch {}
+        } catch {
+          console.debug(`SSH key not readable: ${keyPath}`);
+        }
       }
     }
   }
@@ -67,17 +71,26 @@ function execLocal(cmd) {
     const proc = spawn('bash', ['-c', cmd], { stdio: ['pipe', 'pipe', 'pipe'] });
     let stdout = '';
     let stderr = '';
+    let settled = false;
+
     proc.stdout.on('data', (d) => { stdout += d.toString(); });
     proc.stderr.on('data', (d) => { stderr += d.toString(); });
     proc.on('close', (code) => {
+      if (settled) return;
+      settled = true;
       if (code !== 0) reject(new Error(stderr || `Exit code ${code}`));
       else resolve(stdout.trim());
     });
-    proc.on('error', reject);
+    proc.on('error', (err) => {
+      if (!settled) { settled = true; reject(err); }
+    });
     // Timeout after 10s
     setTimeout(() => {
-      proc.kill();
-      reject(new Error('Local command timed out'));
+      if (!settled) {
+        settled = true;
+        proc.kill();
+        reject(new Error('Local command timed out'));
+      }
     }, 10000);
   });
 }

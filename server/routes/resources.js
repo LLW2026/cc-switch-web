@@ -2,15 +2,11 @@ const express = require('express');
 const router = express.Router();
 const { getMachine } = require('../machines');
 const { exec, execWithStdin } = require('../ssh');
-const { validateName } = require('../middleware');
+const { validateName, shellEscape } = require('../middleware');
 
 router.param('id', validateName);
 router.param('name', validateName);
 router.param('type', validateName);
-
-function shellEscape(s) {
-  return s.replace(/'/g, "'\\''");
-}
 
 // Resource type definitions
 const RESOURCE_TYPES = [
@@ -118,13 +114,17 @@ router.post('/:id/resources/sync-all', async (req, res) => {
           results.push({ type: rt.type, name: cleanName, results: [{ error: err.message }] });
         }
       }
-    } catch {}
+    } catch (err) {
+      console.warn(`Failed to list ${rt.type} resources:`, err.message);
+    }
   }
 
   try {
     const pluginResults = await syncPluginsConfig(sourceMachine, targets);
     results.push({ type: 'plugins', name: 'installed_plugins.json', results: pluginResults });
-  } catch {}
+  } catch (err) {
+    console.warn('Failed to sync plugins config:', err.message);
+  }
 
   res.json({ source: sourceMachine.id, results });
 });
@@ -198,7 +198,9 @@ async function syncPluginsEntry(sourceMachine, pluginName, targetIds) {
       try {
         const targetRaw = await exec(targetMachine, `cat '${shellEscape(targetMachine.claudeDir)}/plugins/installed_plugins.json'`);
         targetConfig = JSON.parse(targetRaw);
-      } catch {}
+      } catch {
+        // Target has no plugins config yet — will create fresh
+      }
 
       if (!targetConfig.plugins) targetConfig.plugins = {};
       targetConfig.plugins[pluginName] = pluginEntry;

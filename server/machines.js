@@ -14,8 +14,7 @@ const KEY_FILE = path.join(DATA_DIR, '.encryption-key');
 function getEncryptionKey() {
   if (!fs.existsSync(KEY_FILE)) {
     const key = crypto.randomBytes(32);
-    fs.writeFileSync(KEY_FILE, key);
-    try { fs.chmodSync(KEY_FILE, 0o600); } catch {}
+    fs.writeFileSync(KEY_FILE, key, { mode: 0o600 });
   }
   return fs.readFileSync(KEY_FILE);
 }
@@ -41,7 +40,8 @@ function decrypt(data) {
     let decrypted = decipher.update(encrypted, 'hex', 'utf8');
     decrypted += decipher.final('utf8');
     return decrypted;
-  } catch {
+  } catch (err) {
+    console.warn('Decryption failed, returning raw data:', err.message);
     return data; // Return as-is if decryption fails
   }
 }
@@ -111,7 +111,8 @@ function loadRemoteMachines() {
         password: m.password ? decrypt(m.password) : undefined,
       }));
     }
-  } catch {
+  } catch (err) {
+    console.warn('Failed to load machines.json:', err.message);
     remoteCache = [];
   }
 
@@ -127,9 +128,8 @@ function saveRemoteMachines(machines) {
     password: m.password ? encrypt(m.password) : undefined,
   }));
   const tmpFile = REMOTE_FILE + '.tmp';
-  fs.writeFileSync(tmpFile, JSON.stringify(toSave, null, 2));
+  fs.writeFileSync(tmpFile, JSON.stringify(toSave, null, 2), { mode: 0o600 });
   fs.renameSync(tmpFile, REMOTE_FILE);
-  try { fs.chmodSync(REMOTE_FILE, 0o600); } catch {}
   remoteCache = null;
   remoteCacheTime = 0;
 }
@@ -150,7 +150,9 @@ function getConfig() {
       const raw = fs.readFileSync(CONFIG_FILE, 'utf8');
       const config = JSON.parse(raw);
       if (config.port) port = config.port;
-    } catch {}
+    } catch (err) {
+      console.warn('Failed to read config.json:', err.message);
+    }
   }
   if (process.env.PORT) {
     port = parseInt(process.env.PORT, 10) || port;

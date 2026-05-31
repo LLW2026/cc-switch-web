@@ -3,7 +3,7 @@ const cors = require('cors');
 const path = require('path');
 const fs = require('fs');
 const { getConfig, cleanupTmpFiles } = require('./machines');
-const { authMiddleware, requestLogger } = require('./middleware');
+const { authMiddleware, requestLogger, printSecurityWarnings } = require('./middleware');
 
 // Cleanup stale tmp files from previous runs
 cleanupTmpFiles();
@@ -64,4 +64,5 @@ app.listen(PORT, '0.0.0.0', () => {
   console.log(`CC-Switch Web running at http://0.0.0.0:${PORT}`);
   console.log(`  Mode: ${config.docker ? 'Docker (remote only)' : 'Local-First'}`);
   console.log(`  Auth: ${process.env.CC_TOKEN ? 'Enabled (CC_TOKEN set)' : 'Disabled (no CC_TOKEN)'}`);
+  printSecurityWarnings();
 });

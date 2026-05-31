@@ -61,7 +61,7 @@ async function loadAll() {
     }
     machines.value = list
   } catch (err) {
-    console.error('Failed to load machines', err)
+    console.error('Failed to load machines:', err.message)
   } finally {
     loading.value = false
   }

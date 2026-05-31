@@ -1,73 +1,27 @@
 # CC-Switch Web
 
-Web-based Claude Code configuration manager for multi-machine environments. Manage `~/.claude/settings.json` profiles, skills, agents, plugins, and rules across multiple Linux servers from a single web UI.
+[中文文档](./README.zh-CN.md)
 
-No desktop environment required — runs as a lightweight web service accessible from any browser.
+Web-based Claude Code configuration manager for multi-machine environments. Manage `~/.claude/settings.json` profiles, skills, agents, plugins, commands, and rules across multiple Linux servers from a single web UI — no desktop environment required.
 
----
+## Features
 
-Web 版 Claude Code 配置管理工具，用于多台 Linux 服务器的统一管理。支持管理 `~/.claude/settings.json` 配置方案、Skills、Agents、Plugins、Rules 等资源的查看、编辑、切换和跨机器同步。
+- **Dashboard** — Real-time connection status of all machines
+- **Profile Management** — Create, edit, delete, and switch `settings.json` profiles
+- **Cross-machine Sync** — Push configs and resources to selected machines via SSH
+- **Resource Sync** — Sync skills, agents, plugins, commands, and rules across machines
+- **Auto Backup** — Old configs backed up automatically before edit/switch
+- **Security** — SSH passwords encrypted at rest (AES-256-GCM), optional Bearer token auth
 
-无需桌面环境，以轻量 Web 服务运行，任意浏览器均可访问。
+## Quick Start
 
----
-
-## Features / 功能
-
-- **Dashboard / 仪表盘**: Monitor connection status of all machines / 实时显示各机器连接状态
-- **Profile Management / 配置管理**: Create, edit, delete, switch `settings.json` profiles / 创建、编辑、删除、切换配置方案
-- **Resource Sync / 资源同步**: Sync skills, agents, plugins, commands, rules across machines / 同步 Skills、Agents、Plugins、Commands、Rules
-- **Cross-machine Sync / 跨机器同步**: Push configs to selected machines / 将配置推送到指定机器
-- **Auto Backup / 自动备份**: Old configs backed up before edit/switch / 编辑和切换前自动备份旧配置
-
-## Quick Start / 快速开始
-
-### 1. Clone / 克隆
+### 1. Clone & Install
 
 ```bash
-git clone https://github.com/your-username/cc-switch-web.git
+git clone https://github.com/liuwu/cc-switch-web.git
 cd cc-switch-web
-```
-
-### 2. Configure / 配置
-
-```bash
-cp config.example.json config.json
-vim config.json
-```
-
-Edit `config.json` with your machines:
-
-```json
-{
-  "port": 9100,
-  "machines": [
-    {
-      "id": "local",
-      "name": "Local Machine",
-      "host": "localhost",
-      "port": 22,
-      "user": "your_username",
-      "local": true
-    },
-    {
-      "id": "server1",
-      "name": "Production Server",
-      "host": "192.168.1.100",
-      "port": 22,
-      "user": "deploy",
-      "keyPath": "~/.ssh/id_ed25519"
-    }
-  ]
-}
-```
-
-### 3. Install & Run / 安装并运行
-
-```bash
 chmod +x setup.sh
 ./setup.sh
-npm start
 ```
 
 Or manually:
@@ -75,77 +29,145 @@ Or manually:
 ```bash
 npm install
 cd client && npm install && npm run build && cd ..
+```
+
+### 2. Run
+
+```bash
 npm start
 ```
 
 Open `http://localhost:9100` in your browser.
 
-## Configuration / 配置说明
+### 3. Add Machines
 
-| Field / 字段 | Description / 说明 |
-|---|---|
-| `port` | Web server port / Web 服务端口 |
-| `machines[].id` | Unique machine identifier / 机器唯一标识 |
-| `machines[].name` | Display name / 显示名称 |
-| `machines[].host` | SSH host / SSH 地址 |
-| `machines[].port` | SSH port / SSH 端口 |
-| `machines[].user` | SSH username / SSH 用户名 |
-| `machines[].local` | `true` for the machine running this service / 运行本服务的机器设为 true |
-| `machines[].keyPath` | SSH private key path (supports `~`) / SSH 私钥路径 |
-| `machines[].claudeDir` | Custom `~/.claude` path (optional) / 自定义配置目录 |
+- The **local machine** is auto-detected and always available
+- Click **"+ Add Remote"** in the web UI to add remote machines via SSH
+- Remote machine configs are stored in `data/machines.json` (gitignored, auto-encrypted)
 
-### SSH Key Setup / SSH 密钥配置
+## Configuration
 
-Remote machines must be accessible via SSH key (no password):
+Edit `config.json` (optional, copy from `config.example.json`):
 
-```bash
-# Generate key if needed
-ssh-keygen -t ed25519
-
-# Copy to remote machines
-ssh-copy-id -i ~/.ssh/id_ed25519.pub user@remote-host
+```json
+{
+  "port": 9100
+}
 ```
 
-## Project Structure / 项目结构
+| Field | Description | Default |
+|---|---|---|
+| `port` | Web server port | `9100` |
+
+### Environment Variables
+
+| Variable | Description | Default |
+|---|---|---|
+| `CC_TOKEN` | Bearer token for API authentication. If not set, API is **open** (dev mode) | — |
+| `CC_ORIGIN` | Allowed CORS origin. If not set, **all origins** are allowed | — |
+| `CC_DOCKER` | Set to `true` to run in Docker mode (remote only, no local machine) | `false` |
+| `PORT` | Override port from environment (takes precedence over `config.json`) | — |
+
+### SSH Authentication
+
+Remote machines support three authentication methods:
+
+| Method | Description |
+|---|---|
+| `auto` | Try SSH Agent → specified key → default keys (`~/.ssh/id_ed25519`, `id_rsa`, etc.) |
+| `key` | Use a specific SSH private key file path |
+| `password` | SSH password (encrypted at rest with AES-256-GCM) |
+
+## Docker
+
+```bash
+docker compose up -d
+```
+
+The Docker Compose setup:
+- Exposes port `9100`
+- Mounts `./data` for persistent machine configs
+- Mounts `~/.ssh` (read-only) for SSH key access
+- Sets `CC_DOCKER=true` automatically (no local machine detection)
+
+> **Security note:** Mounting `~/.ssh` gives the container access to your SSH keys. Ensure you trust the container environment.
+
+## How It Works
+
+- **Local machine**: Reads/writes files directly via `fs` module
+- **Remote machines**: Executes commands via SSH using the [`ssh2`](https://github.com/mscdex/ssh2) library
+- **Profile detection**: Compares `env` block in `settings.json` with each `settings.json.*` file to determine the active profile
+- **Resource sync**: Uses `tar` + base64 encoding piped through SSH stdin for efficient transfer
+
+## Project Structure
 
 ```
 cc-switch-web/
-├── config.example.json     # Example config / 示例配置
-├── package.json
-├── setup.sh                # One-click setup / 一键安装
+├── config.example.json          # Example config
+├── package.json                 # Server dependencies
+├── setup.sh                     # One-click setup script
+├── start.sh                     # Start script
+├── Dockerfile                   # Multi-stage Docker build
+├── docker-compose.yml           # Docker Compose config
 ├── server/
-│   ├── index.js            # Express entry / 入口
-│   ├── machines.js         # Config loader / 配置加载
-│   ├── ssh.js              # SSH utilities / SSH 工具
+│   ├── index.js                 # Express entry point
+│   ├── machines.js              # Machine config management + encryption
+│   ├── ssh.js                   # SSH connection utilities
+│   ├── middleware.js            # Auth, validation, logging
 │   └── routes/
-│       ├── machines.js     # Machine list API
-│       ├── profiles.js     # Profile CRUD API
-│       ├── switch.js       # Switch & sync API
-│       └── resources.js    # Resource sync API
-└── client/
-    ├── src/
-    │   ├── App.vue
-    │   ├── api.js
-    │   └── components/
-    │       ├── MachineCard.vue
-    │       ├── EditProfileDialog.vue
-    │       ├── CreateProfileDialog.vue
-    │       ├── ResourceManager.vue
-    │       └── SyncDialog.vue
-    └── vite.config.js
+│       ├── machines.js          # Machine CRUD API
+│       ├── profiles.js          # Profile CRUD + sync API
+│       ├── switch.js            # Profile switch + config sync API
+│       └── resources.js         # Resource listing + sync API
+├── client/
+│   ├── index.html               # SPA entry
+│   ├── vite.config.js           # Vite build config
+│   ├── src/
+│   │   ├── App.vue              # Main app component
+│   │   ├── api.js               # API client (axios)
+│   │   ├── main.js              # Vue entry
+│   │   └── components/
+│   │       ├── MachineCard.vue          # Machine card with profiles
+│   │       ├── AddMachineDialog.vue     # Add remote machine dialog
+│   │       ├── EditMachineDialog.vue    # Edit machine dialog
+│   │       ├── CreateProfileDialog.vue  # Create profile dialog
+│   │       ├── EditProfileDialog.vue    # Edit profile dialog
+│   │       ├── ProfileSyncDialog.vue    # Profile sync target selector
+│   │       ├── SyncDialog.vue           # Config sync target selector
+│   │       ├── ResourceManager.vue      # Resource browser + sync
+│   │       ├── ConfirmDialog.vue        # Confirmation dialog
+│   │       └── Toast.vue                # Toast notifications
+│   └── tailwind.config.js
+└── data/                        # Runtime data (gitignored)
+    ├── machines.json            # Remote machine configs (auto-encrypted)
+    └── .encryption-key          # AES-256-GCM encryption key (auto-generated)
 ```
 
-## How It Works / 工作原理
+## Security
 
-- **Local machine**: Reads/writes files directly via `fs`
-- **Remote machines**: Executes commands via SSH (`ssh2` library)
-- **Profile detection**: Compares `env` block in `settings.json` with each `settings.json.*` file
-- **Resource sync**: Uses `tar` + base64 encoding piped through SSH stdin
+- SSH passwords are encrypted at rest using **AES-256-GCM**
+- Encryption key is auto-generated on first run (`data/.encryption-key`, mode `0600`)
+- `data/` directory is gitignored — no secrets are committed
+- Optional Bearer token authentication via `CC_TOKEN` environment variable
+- Route parameters validated with regex to prevent command injection
+- `claudeDir` paths validated for path traversal
+
+For reporting security vulnerabilities, see [SECURITY.md](SECURITY.md).
+
+## Development
+
+```bash
+# Terminal 1: Start server
+npm run dev
+
+# Terminal 2: Start Vite dev server (with HMR + API proxy)
+cd client && npm run dev
+```
+
+The Vite dev server proxies `/api` requests to `http://localhost:9100`.
+
+> **Tip:** For auto-reload during development, install [nodemon](https://nodemon.io/): `npx nodemon server/index.js`
 
 ## License
 
-MIT - [LICENSE](LICENSE)
-
-## Author
-
-**liuwu** - GitHub: [your-username](https://github.com/your-username)
+[MIT](LICENSE) — Copyright (c) 2026 liuwu
