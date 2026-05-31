@@ -2,8 +2,8 @@ import axios from 'axios'
 
 const api = axios.create({ baseURL: '/api' })
 
-export async function fetchMachines() {
-  const { data } = await api.get('/machines')
+export async function fetchMachines(refresh = false) {
+  const { data } = await api.get('/machines', { params: refresh ? { refresh: 'true' } : {} })
   return data
 }
 

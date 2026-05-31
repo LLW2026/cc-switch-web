@@ -3,6 +3,7 @@ const router = express.Router();
 const { getMachine, ensureMachineOS } = require('../machines');
 const { exec } = require('../ssh');
 const { validateName, shellEscape, requireLinuxMachine } = require('../middleware');
+const { invalidateProfilesCache } = require('./profiles');
 
 router.param('id', validateName);
 router.param('name', validateName);
@@ -24,6 +25,7 @@ router.post('/:id/switch/:name', async (req, res) => {
     const ts = new Date().toISOString().replace(/[:.]/g, '-').slice(0, 19);
     await exec(machine, `cp '${shellEscape(activeFile)}' '${shellEscape(activeFile)}.bak.${ts}'`);
     await exec(machine, `cp '${shellEscape(profileFile)}' '${shellEscape(activeFile)}'`);
+    invalidateProfilesCache(machine.id);
     res.json({ success: true, switchedTo: profileName, backup: `settings.json.bak.${ts}` });
   } catch (err) {
     res.status(500).json({ error: err.message });
@@ -58,6 +60,7 @@ router.post('/:id/sync', async (req, res) => {
         const ts = new Date().toISOString().replace(/[:.]/g, '-').slice(0, 19);
         await exec(targetMachine, `cp '${shellEscape(dir)}/settings.json' '${shellEscape(dir)}/settings.json.bak.${ts}'`);
         await exec(targetMachine, `echo '${b64}' | base64 -d > '${shellEscape(dir)}/settings.json'`);
+        invalidateProfilesCache(targetId);
         results.push({ id: targetId, success: true });
       } catch (err) {
         results.push({ id: targetId, success: false, error: err.message });

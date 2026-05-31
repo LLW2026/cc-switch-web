@@ -16,14 +16,23 @@ async function detectOS(machine) {
   }
 }
 
-// GET /api/machines — list all machines with connection status
-router.get('/', async (req, res) => {
+// Machine list cache
+let machineCache = null;
+let machineCacheTime = 0;
+const CACHE_TTL = 30000; // 30 seconds
+
+function invalidateMachineCache() {
+  machineCache = null;
+  machineCacheTime = 0;
+}
+
+// Check all machines and update cache
+async function refreshMachineStatus() {
   const machines = loadConfig();
   const results = await Promise.all(machines.map(async (m) => {
     try {
       await exec(m, 'echo ok');
       const machineOS = m.os || await detectOS(m);
-      // Persist detected OS if not already set
       if (!m.os && !m.local && machineOS) {
         try { updateRemoteMachine(m.id, { os: machineOS }); } catch {}
       }
@@ -32,6 +41,30 @@ router.get('/', async (req, res) => {
       return { id: m.id, name: m.name, host: m.host, port: m.port, user: m.user, authMethod: m.authMethod, keyPath: m.keyPath, local: !!m.local, online: false, os: m.os || null };
     }
   }));
+  machineCache = results;
+  machineCacheTime = Date.now();
+  return results;
+}
+
+// GET /api/machines — list all machines with connection status
+router.get('/', async (req, res) => {
+  const now = Date.now();
+  const forceRefresh = req.query.refresh === 'true';
+
+  // If cache is fresh and no forced refresh, return cached data
+  if (machineCache && !forceRefresh && now - machineCacheTime < CACHE_TTL) {
+    return res.json(machineCache);
+  }
+
+  // If cache exists, return it immediately and refresh in background
+  if (machineCache && !forceRefresh) {
+    res.json(machineCache);
+    refreshMachineStatus().catch(() => {});
+    return;
+  }
+
+  // No cache yet — wait for first fetch
+  const results = await refreshMachineStatus();
   res.json(results);
 });
 
@@ -68,6 +101,7 @@ router.post('/', async (req, res) => {
     // SSH connection failed — keep the machine, user can retry health check later
   }
 
+  invalidateMachineCache();
   const { password: _, keyPath: __, keyContent: ___, ...safe } = machine;
   res.status(201).json(safe);
 });
@@ -96,6 +130,7 @@ router.put('/:id', validateName, (req, res) => {
   if (!machine) {
     return res.status(404).json({ error: 'Machine not found' });
   }
+  invalidateMachineCache();
   const { password: _, keyPath: __, keyContent: ___, ...safe } = machine;
   res.json(safe);
 });
@@ -109,6 +144,7 @@ router.delete('/:id', validateName, (req, res) => {
   if (!removed) {
     return res.status(404).json({ error: 'Machine not found' });
   }
+  invalidateMachineCache();
   res.json({ success: true });
 });
 

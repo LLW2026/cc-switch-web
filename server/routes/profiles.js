@@ -8,6 +8,52 @@ const { validateName, shellEscape, requireLinuxMachine } = require('../middlewar
 router.param('id', validateName);
 router.param('name', validateName);
 
+// Profiles cache per machine
+const profilesCache = new Map();
+const PROFILES_CACHE_TTL = 30000; // 30 seconds
+
+function invalidateProfilesCache(machineId) {
+  profilesCache.delete(machineId);
+}
+
+// Evict stale cache entries every 5 minutes to prevent memory leak
+setInterval(() => {
+  const now = Date.now();
+  for (const [key, entry] of profilesCache) {
+    if (now - entry.time > PROFILES_CACHE_TTL * 10) {
+      profilesCache.delete(key);
+    }
+  }
+}, 5 * 60 * 1000);
+
+async function loadProfiles(machine) {
+  const dir = machine.claudeDir;
+  const raw = await exec(machine, `ls -1 ${dir}/settings.json.* 2>/dev/null | xargs -I{} basename {}`);
+  const files = raw ? raw.split('\n').filter(Boolean) : [];
+
+  let activeEnv = '';
+  try {
+    const activeContent = await exec(machine, `cat '${shellEscape(dir)}/settings.json'`);
+    const activeJson = JSON.parse(fixEncoding(activeContent));
+    activeEnv = JSON.stringify(activeJson.env || {});
+  } catch { /* no active settings */ }
+
+  const profiles = [];
+  for (const file of files) {
+    const name = file.replace('settings.json.', '');
+    if (name.includes('.bak.') || name.startsWith('bak.') || name === 'backup') continue;
+    try {
+      const content = await exec(machine, `cat '${shellEscape(dir)}/${shellEscape(file)}'`);
+      const profileJson = JSON.parse(fixEncoding(content));
+      const profileEnv = JSON.stringify(profileJson.env || {});
+      profiles.push({ name, file, active: !!(activeEnv && profileEnv === activeEnv) });
+    } catch {
+      profiles.push({ name, file, active: false, error: 'read failed' });
+    }
+  }
+  return { machine: machine.id, profiles, activeContent: null };
+}
+
 // GET /api/machines/:id/profiles — list profiles + active profile
 router.get('/:id/profiles', async (req, res) => {
   const machine = getMachine(req.params.id);
@@ -15,49 +61,38 @@ router.get('/:id/profiles', async (req, res) => {
   await ensureMachineOS(machine);
   if (!requireLinuxMachine(machine, res)) return;
 
+  const now = Date.now();
+  const forceRefresh = req.query.refresh === 'true';
+  const cached = profilesCache.get(machine.id);
+
+  // Return cache if fresh
+  if (cached && !forceRefresh && now - cached.time < PROFILES_CACHE_TTL) {
+    return res.json(cached.data);
+  }
+
   try {
-    const dir = machine.claudeDir;
-    const raw = await exec(machine, `ls -1 ${dir}/settings.json.* 2>/dev/null | xargs -I{} basename {}`);
-    const files = raw ? raw.split('\n').filter(Boolean) : [];
-
-    // Read active settings.json
-    let activeEnv = '';
-    try {
-      const activeContent = await exec(machine, `cat '${shellEscape(dir)}/settings.json'`);
-      const activeJson = JSON.parse(fixEncoding(activeContent));
-      activeEnv = JSON.stringify(activeJson.env || {});
-    } catch { /* no active settings */ }
-
-    // Read all profile contents in one pass, cache for env comparison
-    const profileContents = {};
-    const profiles = [];
-    for (const file of files) {
-      const name = file.replace('settings.json.', '');
-      if (name.includes('.bak.') || name.startsWith('bak.') || name === 'backup') continue;
-
-      try {
-        const content = await exec(machine, `cat '${shellEscape(dir)}/${shellEscape(file)}'`);
-        profileContents[name] = content;
-        const profileJson = JSON.parse(fixEncoding(content));
-        const profileEnv = JSON.stringify(profileJson.env || {});
-        profiles.push({ name, file, active: !!(activeEnv && profileEnv === activeEnv) });
-      } catch {
-        profiles.push({ name, file, active: false, error: 'read failed' });
-      }
-    }
+    const result = await loadProfiles(machine);
 
     // If no profiles but settings.json exists, auto-create a default profile
-    if (profiles.length === 0 && activeEnv) {
+    if (result.profiles.length === 0) {
       try {
-        const safeName = machine.name.replace(/[^a-zA-Z0-9_-]/g, '-').toLowerCase();
-        const profileName = `${safeName}-default`;
-        await exec(machine, `cp '${shellEscape(dir)}/settings.json' '${shellEscape(dir)}/settings.json.${shellEscape(profileName)}'`);
-        profiles.push({ name: profileName, file: `settings.json.${profileName}`, active: true });
+        const dir = machine.claudeDir;
+        const activeContent = await exec(machine, `cat '${shellEscape(dir)}/settings.json'`);
+        const activeJson = JSON.parse(fixEncoding(activeContent));
+        if (activeJson.env) {
+          const safeName = machine.name.replace(/[^a-zA-Z0-9_-]/g, '-').toLowerCase();
+          const profileName = `${safeName}-default`;
+          await exec(machine, `cp '${shellEscape(dir)}/settings.json' '${shellEscape(dir)}/settings.json.${shellEscape(profileName)}'`);
+          result.profiles.push({ name: profileName, file: `settings.json.${profileName}`, active: true });
+        }
       } catch { /* ignore creation failure */ }
     }
 
-    res.json({ machine: machine.id, profiles, activeContent: null });
+    profilesCache.set(machine.id, { data: result, time: now });
+    res.json(result);
   } catch (err) {
+    // Return stale cache if available
+    if (cached) return res.json(cached.data);
     res.status(500).json({ error: err.message });
   }
 });
@@ -103,6 +138,7 @@ router.post('/:id/profiles', async (req, res) => {
     const json = JSON.stringify(parsed, null, 2);
     const b64 = Buffer.from(json).toString('base64');
     await exec(machine, `echo '${b64}' | base64 -d > '${shellEscape(file)}'`);
+    invalidateProfilesCache(machine.id);
 
     res.json({ success: true, name, file: `settings.json.${name}` });
   } catch (err) {
@@ -148,6 +184,7 @@ router.put('/:id/profiles/:name', async (req, res) => {
       await exec(machine, `cp '${shellEscape(machine.claudeDir)}/settings.json' '${shellEscape(machine.claudeDir)}/settings.json.bak.${ts}'`);
       await exec(machine, `echo '${b64}' | base64 -d > '${shellEscape(machine.claudeDir)}/settings.json'`);
     }
+    invalidateProfilesCache(machine.id);
 
     res.json({ success: true, name: req.params.name, backup: `settings.json.${req.params.name}.bak.${ts}` });
   } catch (err) {
@@ -169,6 +206,7 @@ router.delete('/:id/profiles/:name', async (req, res) => {
   try {
     await exec(machine, `test -f '${shellEscape(file)}'`);
     await exec(machine, `rm '${shellEscape(file)}'`);
+    invalidateProfilesCache(machine.id);
     res.json({ success: true, name: req.params.name });
   } catch (err) {
     if (err.message.includes('Exit code 1')) return res.status(404).json({ error: `Profile '${req.params.name}' not found` });
@@ -219,6 +257,7 @@ router.post('/:id/profiles/:name/sync', async (req, res) => {
           } catch { /* non-critical */ }
         }
 
+        invalidateProfilesCache(targetId);
         results.push({ id: targetId, success: true });
       } catch (err) {
         results.push({ id: targetId, success: false, error: err.message });
@@ -268,6 +307,7 @@ router.post('/:id/profiles/:name/sync-all', async (req, res) => {
           } catch { /* non-critical */ }
         }
 
+        invalidateProfilesCache(target.id);
         results.push({ id: target.id, success: true });
       } catch (err) {
         results.push({ id: target.id, success: false, error: err.message });
@@ -322,6 +362,7 @@ router.put('/:id/active', async (req, res) => {
     } catch { /* no existing file to backup */ }
 
     await exec(machine, `echo '${b64}' | base64 -d > '${shellEscape(file)}'`);
+    invalidateProfilesCache(machine.id);
     res.json({ success: true, backup: `settings.json.bak.${ts}` });
   } catch (err) {
     if (err.message.includes('Unexpected token')) return res.status(400).json({ error: 'Invalid JSON content' });
@@ -351,6 +392,7 @@ router.post('/:id/active/sync', async (req, res) => {
       if (!target) { results.push({ id: targetId, success: false, error: 'Machine not found' }); continue; }
       try {
         await exec(target, `echo '${b64}' | base64 -d > '${shellEscape(target.claudeDir)}/settings.json'`);
+        invalidateProfilesCache(targetId);
         results.push({ id: targetId, success: true });
       } catch (err) {
         results.push({ id: targetId, success: false, error: err.message });
@@ -364,3 +406,4 @@ router.post('/:id/active/sync', async (req, res) => {
 });
 
 module.exports = router;
+module.exports.invalidateProfilesCache = invalidateProfilesCache;

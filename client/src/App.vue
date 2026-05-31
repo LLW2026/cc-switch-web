@@ -41,10 +41,10 @@ function machineName(id) {
   return m ? m.name : id
 }
 
-async function loadAll() {
+async function loadAll(refresh = false) {
   loading.value = true
   try {
-    const list = await fetchMachines()
+    const list = await fetchMachines(refresh)
     // Load all profiles in parallel
     const profileResults = await Promise.allSettled(
       list.map(async (m) => {
@@ -269,7 +269,7 @@ onMounted(async () => {
           + 添加远程
         </button>
         <button
-          @click="loadAll"
+          @click="loadAll(true)"
           class="px-4 py-2 bg-white border rounded-lg text-sm text-gray-600 hover:bg-gray-50 transition"
           :disabled="loading"
         >

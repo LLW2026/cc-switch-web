@@ -1,0 +1,28 @@
+[Unit]
+Description=CC-Switch Web - Claude Code Configuration Manager
+After=network.target
+
+[Service]
+Type=simple
+User=liuwu
+WorkingDirectory=/home/liuwu/cc-switch-web-github
+ExecStart=/home/liuwu/.nvm/versions/node/v20.20.2/bin/node server/index.js
+Restart=on-failure
+RestartSec=5
+Environment=NODE_ENV=production
+Environment=PORT=9100
+Environment=HOME=/home/liuwu
+Environment=PATH=/home/liuwu/.nvm/versions/node/v20.20.2/bin:/usr/local/bin:/usr/bin:/bin
+
+# Security hardening
+NoNewPrivileges=true
+ProtectSystem=strict
+ReadWritePaths=/home/liuwu/cc-switch-web-github/data
+
+# Logging
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=cc-switch-web
+
+[Install]
+WantedBy=multi-user.target
