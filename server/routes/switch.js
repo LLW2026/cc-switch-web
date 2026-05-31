@@ -1,8 +1,8 @@
 const express = require('express');
 const router = express.Router();
-const { getMachine } = require('../machines');
+const { getMachine, ensureMachineOS } = require('../machines');
 const { exec } = require('../ssh');
-const { validateName, shellEscape } = require('../middleware');
+const { validateName, shellEscape, requireLinuxMachine } = require('../middleware');
 
 router.param('id', validateName);
 router.param('name', validateName);
@@ -11,6 +11,8 @@ router.param('name', validateName);
 router.post('/:id/switch/:name', async (req, res) => {
   const machine = getMachine(req.params.id);
   if (!machine) return res.status(404).json({ error: 'Machine not found' });
+  await ensureMachineOS(machine);
+  if (!requireLinuxMachine(machine, res)) return;
 
   const profileName = req.params.name;
   const dir = machine.claudeDir;
@@ -32,6 +34,8 @@ router.post('/:id/switch/:name', async (req, res) => {
 router.post('/:id/sync', async (req, res) => {
   const sourceMachine = getMachine(req.params.id);
   if (!sourceMachine) return res.status(404).json({ error: 'Source machine not found' });
+  await ensureMachineOS(sourceMachine);
+  if (!requireLinuxMachine(sourceMachine, res)) return;
 
   const { targets } = req.body;
   if (!targets || !Array.isArray(targets) || targets.length === 0) {

@@ -1,8 +1,8 @@
 const express = require('express');
 const router = express.Router();
-const { getMachine, loadConfig } = require('../machines');
+const { getMachine, loadConfig, ensureMachineOS } = require('../machines');
 const { exec, fixEncoding } = require('../ssh');
-const { validateName, shellEscape } = require('../middleware');
+const { validateName, shellEscape, requireLinuxMachine } = require('../middleware');
 
 // Apply validateName to all routes with :id or :name params
 router.param('id', validateName);
@@ -12,6 +12,8 @@ router.param('name', validateName);
 router.get('/:id/profiles', async (req, res) => {
   const machine = getMachine(req.params.id);
   if (!machine) return res.status(404).json({ error: 'Machine not found' });
+  await ensureMachineOS(machine);
+  if (!requireLinuxMachine(machine, res)) return;
 
   try {
     const dir = machine.claudeDir;
@@ -44,7 +46,17 @@ router.get('/:id/profiles', async (req, res) => {
       }
     }
 
-    res.json({ machine: machine.id, profiles, activeContent: null });
+    // If no profiles but settings.json exists, inject a pseudo profile for bare settings
+    let activeContent = null;
+    if (profiles.length === 0 && activeEnv) {
+      try {
+        const raw = await exec(machine, `cat '${shellEscape(dir)}/settings.json'`);
+        activeContent = JSON.parse(fixEncoding(raw));
+      } catch { /* ignore */ }
+      profiles.push({ name: '__active__', active: true, isBare: true });
+    }
+
+    res.json({ machine: machine.id, profiles, activeContent });
   } catch (err) {
     res.status(500).json({ error: err.message });
   }
@@ -54,6 +66,8 @@ router.get('/:id/profiles', async (req, res) => {
 router.get('/:id/profiles/:name', async (req, res) => {
   const machine = getMachine(req.params.id);
   if (!machine) return res.status(404).json({ error: 'Machine not found' });
+  await ensureMachineOS(machine);
+  if (!requireLinuxMachine(machine, res)) return;
 
   try {
     const file = `settings.json.${req.params.name}`;
@@ -71,6 +85,8 @@ router.get('/:id/profiles/:name', async (req, res) => {
 router.post('/:id/profiles', async (req, res) => {
   const machine = getMachine(req.params.id);
   if (!machine) return res.status(404).json({ error: 'Machine not found' });
+  await ensureMachineOS(machine);
+  if (!requireLinuxMachine(machine, res)) return;
 
   const { name, content } = req.body;
   if (!name || !content) return res.status(400).json({ error: 'name and content required' });
@@ -99,6 +115,8 @@ router.post('/:id/profiles', async (req, res) => {
 router.put('/:id/profiles/:name', async (req, res) => {
   const machine = getMachine(req.params.id);
   if (!machine) return res.status(404).json({ error: 'Machine not found' });
+  await ensureMachineOS(machine);
+  if (!requireLinuxMachine(machine, res)) return;
 
   const { content } = req.body;
   if (!content) return res.status(400).json({ error: 'content required' });
@@ -127,6 +145,8 @@ router.put('/:id/profiles/:name', async (req, res) => {
 router.delete('/:id/profiles/:name', async (req, res) => {
   const machine = getMachine(req.params.id);
   if (!machine) return res.status(404).json({ error: 'Machine not found' });
+  await ensureMachineOS(machine);
+  if (!requireLinuxMachine(machine, res)) return;
 
   const file = `${machine.claudeDir}/settings.json.${req.params.name}`;
 
@@ -144,6 +164,8 @@ router.delete('/:id/profiles/:name', async (req, res) => {
 router.post('/:id/profiles/:name/sync', async (req, res) => {
   const sourceMachine = getMachine(req.params.id);
   if (!sourceMachine) return res.status(404).json({ error: 'Machine not found' });
+  await ensureMachineOS(sourceMachine);
+  if (!requireLinuxMachine(sourceMachine, res)) return;
 
   const { targets } = req.body;
   if (!targets || !Array.isArray(targets) || targets.length === 0) {
@@ -179,6 +201,8 @@ router.post('/:id/profiles/:name/sync', async (req, res) => {
 router.post('/:id/profiles/:name/sync-all', async (req, res) => {
   const sourceMachine = getMachine(req.params.id);
   if (!sourceMachine) return res.status(404).json({ error: 'Machine not found' });
+  await ensureMachineOS(sourceMachine);
+  if (!requireLinuxMachine(sourceMachine, res)) return;
 
   const profileName = req.params.name;
   const file = `settings.json.${profileName}`;
@@ -208,6 +232,8 @@ router.post('/:id/profiles/:name/sync-all', async (req, res) => {
 router.get('/:id/active', async (req, res) => {
   const machine = getMachine(req.params.id);
   if (!machine) return res.status(404).json({ error: 'Machine not found' });
+  await ensureMachineOS(machine);
+  if (!requireLinuxMachine(machine, res)) return;
 
   try {
     const raw = await exec(machine, `cat '${shellEscape(machine.claudeDir)}/settings.json'`);
@@ -217,6 +243,71 @@ router.get('/:id/active', async (req, res) => {
     res.json({ content: json });
   } catch {
     res.status(404).json({ error: 'No active settings.json' });
+  }
+});
+
+// PUT /api/machines/:id/active — update settings.json directly
+router.put('/:id/active', async (req, res) => {
+  const machine = getMachine(req.params.id);
+  if (!machine) return res.status(404).json({ error: 'Machine not found' });
+  await ensureMachineOS(machine);
+  if (!requireLinuxMachine(machine, res)) return;
+
+  const { content } = req.body;
+  if (!content) return res.status(400).json({ error: 'content required' });
+
+  try {
+    const parsed = JSON.parse(content);
+    const json = JSON.stringify(parsed, null, 2);
+    const b64 = Buffer.from(json).toString('base64');
+    const dir = machine.claudeDir;
+    const file = `${dir}/settings.json`;
+
+    // Backup current settings.json
+    const ts = new Date().toISOString().replace(/[:.]/g, '-').slice(0, 19);
+    try {
+      await exec(machine, `cp '${shellEscape(file)}' '${shellEscape(file)}.bak.${ts}'`);
+    } catch { /* no existing file to backup */ }
+
+    await exec(machine, `echo '${b64}' | base64 -d > '${shellEscape(file)}'`);
+    res.json({ success: true, backup: `settings.json.bak.${ts}` });
+  } catch (err) {
+    if (err.message.includes('Unexpected token')) return res.status(400).json({ error: 'Invalid JSON content' });
+    res.status(500).json({ error: err.message });
+  }
+});
+
+// POST /api/machines/:id/active/sync — sync active settings.json to target machines
+router.post('/:id/active/sync', async (req, res) => {
+  const sourceMachine = getMachine(req.params.id);
+  if (!sourceMachine) return res.status(404).json({ error: 'Machine not found' });
+  await ensureMachineOS(sourceMachine);
+  if (!requireLinuxMachine(sourceMachine, res)) return;
+
+  const { targets } = req.body;
+  if (!targets || !Array.isArray(targets) || targets.length === 0) {
+    return res.status(400).json({ error: 'targets array required' });
+  }
+
+  try {
+    const content = await exec(sourceMachine, `cat '${shellEscape(sourceMachine.claudeDir)}/settings.json'`);
+    const b64 = Buffer.from(content).toString('base64');
+
+    const results = [];
+    for (const targetId of targets) {
+      const target = getMachine(targetId);
+      if (!target) { results.push({ id: targetId, success: false, error: 'Machine not found' }); continue; }
+      try {
+        await exec(target, `echo '${b64}' | base64 -d > '${shellEscape(target.claudeDir)}/settings.json'`);
+        results.push({ id: targetId, success: true });
+      } catch (err) {
+        results.push({ id: targetId, success: false, error: err.message });
+      }
+    }
+
+    res.json({ results });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
   }
 });
 

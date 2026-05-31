@@ -1,8 +1,8 @@
 const express = require('express');
 const router = express.Router();
-const { getMachine } = require('../machines');
+const { getMachine, ensureMachineOS } = require('../machines');
 const { exec, execWithStdin } = require('../ssh');
-const { validateName, shellEscape } = require('../middleware');
+const { validateName, shellEscape, requireLinuxMachine } = require('../middleware');
 
 router.param('id', validateName);
 router.param('name', validateName);
@@ -20,6 +20,8 @@ const RESOURCE_TYPES = [
 router.get('/:id/resources', async (req, res) => {
   const machine = getMachine(req.params.id);
   if (!machine) return res.status(404).json({ error: 'Machine not found' });
+  await ensureMachineOS(machine);
+  if (!requireLinuxMachine(machine, res)) return;
 
   const dir = machine.claudeDir;
   const result = {};
@@ -58,6 +60,8 @@ async function listResourceItems(machine, claudeDir, rt) {
 router.post('/:id/resources/:type/:name/sync', async (req, res) => {
   const sourceMachine = getMachine(req.params.id);
   if (!sourceMachine) return res.status(404).json({ error: 'Machine not found' });
+  await ensureMachineOS(sourceMachine);
+  if (!requireLinuxMachine(sourceMachine, res)) return;
 
   const { type, name } = req.params;
   const { targets } = req.body;
@@ -87,6 +91,8 @@ router.post('/:id/resources/:type/:name/sync', async (req, res) => {
 router.post('/:id/resources/sync-all', async (req, res) => {
   const sourceMachine = getMachine(req.params.id);
   if (!sourceMachine) return res.status(404).json({ error: 'Machine not found' });
+  await ensureMachineOS(sourceMachine);
+  if (!requireLinuxMachine(sourceMachine, res)) return;
 
   const { targets } = req.body;
   if (!targets || !Array.isArray(targets) || targets.length === 0) {

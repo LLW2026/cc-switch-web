@@ -79,10 +79,16 @@ function profileLabel(name) {
               class="text-sm truncate"
               :class="p.active ? 'text-blue-700 font-medium' : 'text-gray-700'"
             >
-              {{ profileLabel(p.name) }}
+              {{ p.isBare ? '当前配置' : profileLabel(p.name) }}
             </span>
             <span
-              v-if="p.active"
+              v-if="p.isBare"
+              class="text-[10px] bg-amber-100 text-amber-600 px-1.5 py-0.5 rounded flex-shrink-0"
+            >
+              未命名
+            </span>
+            <span
+              v-else-if="p.active"
               class="text-[10px] bg-blue-100 text-blue-600 px-1.5 py-0.5 rounded flex-shrink-0"
             >
               活跃
@@ -91,7 +97,7 @@ function profileLabel(name) {
           <div class="flex items-center gap-1 opacity-0 group-hover:opacity-100 transition">
             <button
               v-if="machine.online"
-              @click="emit('edit', machine.id, p.name)"
+              @click="emit('edit', machine.id, p.name, p.isBare)"
               class="text-xs text-amber-500 hover:text-amber-700 px-1.5 py-0.5 rounded"
               title="编辑"
             >
@@ -99,7 +105,7 @@ function profileLabel(name) {
             </button>
             <button
               v-if="machine.online"
-              @click="emit('profile-sync', machine.id, p.name)"
+              @click="emit('profile-sync', machine.id, p.name, p.isBare)"
               class="text-xs text-green-600 hover:text-green-700 px-1.5 py-0.5 rounded"
               title="同步到其他机器"
             >

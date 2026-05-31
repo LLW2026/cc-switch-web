@@ -161,7 +161,7 @@ function getConfig() {
 }
 
 // Allowed fields for update
-const ALLOWED_UPDATE_FIELDS = ['name', 'host', 'port', 'user', 'authMethod', 'password', 'keyPath'];
+const ALLOWED_UPDATE_FIELDS = ['name', 'host', 'port', 'user', 'authMethod', 'password', 'keyPath', 'os'];
 
 function addRemoteMachine(entry) {
   const machines = loadRemoteMachines();
@@ -226,6 +226,22 @@ function getMachine(id) {
   };
 }
 
+// Detect and cache OS for a remote machine (async).
+// If machine.os is already set, returns immediately.
+// Otherwise runs `uname -s` via SSH and persists the result.
+async function ensureMachineOS(machine) {
+  if (machine.os || machine.local) return machine;
+  const { exec } = require('./ssh');
+  try {
+    const result = await exec(machine, 'uname -s 2>/dev/null');
+    machine.os = (result && result.trim() === 'Linux') ? 'linux' : 'windows';
+  } catch {
+    machine.os = 'windows';
+  }
+  try { updateRemoteMachine(machine.id, { os: machine.os }); } catch {}
+  return machine;
+}
+
 module.exports = {
   loadConfig,
   getConfig,
@@ -233,5 +249,6 @@ module.exports = {
   updateRemoteMachine,
   removeRemoteMachine,
   getMachine,
+  ensureMachineOS,
   cleanupTmpFiles,
 };

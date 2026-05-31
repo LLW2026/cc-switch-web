@@ -1,8 +1,20 @@
 const express = require('express');
 const router = express.Router();
 const { loadConfig, addRemoteMachine, updateRemoteMachine, removeRemoteMachine } = require('../machines');
-const { exec } = require('../ssh');
 const { validateName } = require('../middleware');
+const { exec } = require('../ssh');
+
+// Detect remote machine OS via SSH
+async function detectOS(machine) {
+  if (machine.local) return 'linux';
+  try {
+    const result = await exec(machine, 'uname -s 2>/dev/null');
+    if (result && result.trim() === 'Linux') return 'linux';
+    return 'windows';
+  } catch {
+    return 'windows';
+  }
+}
 
 // GET /api/machines — list all machines with connection status
 router.get('/', async (req, res) => {
@@ -10,9 +22,14 @@ router.get('/', async (req, res) => {
   const results = await Promise.all(machines.map(async (m) => {
     try {
       await exec(m, 'echo ok');
-      return { id: m.id, name: m.name, host: m.host, port: m.port, user: m.user, authMethod: m.authMethod, keyPath: m.keyPath, local: !!m.local, online: true };
+      const machineOS = m.os || await detectOS(m);
+      // Persist detected OS if not already set
+      if (!m.os && !m.local && machineOS) {
+        try { updateRemoteMachine(m.id, { os: machineOS }); } catch {}
+      }
+      return { id: m.id, name: m.name, host: m.host, port: m.port, user: m.user, authMethod: m.authMethod, keyPath: m.keyPath, local: !!m.local, online: true, os: machineOS };
     } catch {
-      return { id: m.id, name: m.name, host: m.host, port: m.port, user: m.user, authMethod: m.authMethod, keyPath: m.keyPath, local: !!m.local, online: false };
+      return { id: m.id, name: m.name, host: m.host, port: m.port, user: m.user, authMethod: m.authMethod, keyPath: m.keyPath, local: !!m.local, online: false, os: m.os || null };
     }
   }));
   res.json(results);
@@ -34,6 +51,22 @@ router.post('/', async (req, res) => {
     password: password || undefined,
     keyPath: keyPath || undefined,
   });
+
+  // Detect OS — reject Windows machines
+  try {
+    const os = await detectOS(machine);
+    if (os === 'windows') {
+      removeRemoteMachine(machine.id);
+      return res.status(400).json({
+        error: 'Windows 远程机器暂不支持',
+        message: 'Only Linux remote machines are currently supported. Windows support is not yet available.',
+      });
+    }
+    // Persist detected OS
+    updateRemoteMachine(machine.id, { os });
+  } catch {
+    // SSH connection failed — keep the machine, user can retry health check later
+  }
 
   const { password: _, keyPath: __, keyContent: ___, ...safe } = machine;
   res.status(201).json(safe);

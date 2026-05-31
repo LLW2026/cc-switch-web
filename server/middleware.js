@@ -85,4 +85,20 @@ function printSecurityWarnings() {
   }
 }
 
-module.exports = { authMiddleware, validateName, validateClaudeDir, shellEscape, requestLogger, printSecurityWarnings };
+// --- Windows machine guard ---
+// Returns a 501 response if the machine is Windows, since all file operations
+// currently assume Linux shell commands. Call at the top of route handlers that
+// execute shell commands on remote machines.
+function requireLinuxMachine(machine, res) {
+  if (machine.os === 'windows') {
+    res.status(501).json({
+      error: 'Windows 远程机器暂不支持此操作',
+      message: 'Windows remote machines are not yet supported for this operation. Only Linux machines are currently supported.',
+      os: 'windows',
+    });
+    return false;
+  }
+  return true;
+}
+
+module.exports = { authMiddleware, validateName, validateClaudeDir, shellEscape, requestLogger, printSecurityWarnings, requireLinuxMachine };

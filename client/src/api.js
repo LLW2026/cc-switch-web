@@ -47,6 +47,16 @@ export async function fetchActive(machineId) {
   return data
 }
 
+export async function updateActiveContent(machineId, content) {
+  const { data } = await api.put(`/machines/${machineId}/active`, { content })
+  return data
+}
+
+export async function syncActiveToTargets(machineId, targets) {
+  const { data } = await api.post(`/machines/${machineId}/active/sync`, { targets })
+  return data
+}
+
 export async function switchProfile(machineId, name) {
   const { data } = await api.post(`/machines/${machineId}/switch/${name}`)
   return data

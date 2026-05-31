@@ -1,6 +1,6 @@
 <script setup>
 import { ref, onMounted } from 'vue'
-import { fetchMachines, fetchProfiles, fetchConfig, switchProfile, syncConfig, syncProfileToTargets, deleteProfile, removeMachine, healthCheck } from './api'
+import { fetchMachines, fetchProfiles, fetchConfig, switchProfile, syncConfig, syncProfileToTargets, syncActiveToTargets, deleteProfile, removeMachine, healthCheck } from './api'
 import MachineCard from './components/MachineCard.vue'
 import SyncDialog from './components/SyncDialog.vue'
 import CreateProfileDialog from './components/CreateProfileDialog.vue'
@@ -16,10 +16,10 @@ const machines = ref([])
 const loading = ref(true)
 const appConfig = ref({ docker: false, version: '' })
 const sync = ref({ show: false, sourceId: null, sourceName: null })
-const profileSync = ref({ show: false, machineId: null, machineName: null, profileName: null })
+const profileSync = ref({ show: false, machineId: null, machineName: null, profileName: null, isBare: false })
 const create = ref(false)
 const resource = ref({ show: false, machineId: null, machineName: null })
-const edit = ref({ show: false, machineId: null, profileName: null })
+const edit = ref({ show: false, machineId: null, profileName: null, isBare: false })
 const addMachineDialog = ref(false)
 const editMachine = ref({ show: false, machine: null })
 const confirm = ref({ show: false, title: '', message: '', confirmText: '', confirmClass: '', onConfirm: null })
@@ -112,8 +112,8 @@ function handleResourceSync(machineId, machineName) {
   resource.value = { show: true, machineId, machineName }
 }
 
-function handleEdit(machineId, profileName) {
-  edit.value = { show: true, machineId, profileName }
+function handleEdit(machineId, profileName, isBare) {
+  edit.value = { show: true, machineId, profileName, isBare: !!isBare }
 }
 
 async function handleEditSaved() {
@@ -123,30 +123,34 @@ async function handleEditSaved() {
 }
 
 // Single profile sync
-function handleProfileSync(machineId, profileName) {
+function handleProfileSync(machineId, profileName, isBare) {
   const otherOnline = machines.value.filter((m) => m.online && m.id !== machineId)
   profileSync.value = {
     show: true,
     machineId,
     profileName,
+    isBare: !!isBare,
     selectedTargets: otherOnline.map((m) => m.id),
   }
 }
 
 async function handleProfileSyncConfirm(targets) {
-  const { machineId, profileName } = profileSync.value
+  const { machineId, profileName, isBare } = profileSync.value
   profileSync.value.show = false
-  toast(`正在同步 ${profileName}...`, 'info', 0)
+  const label = isBare ? '当前配置' : profileName
+  toast(`正在同步 ${label}...`, 'info', 0)
   try {
-    const result = await syncProfileToTargets(machineId, profileName, targets)
+    const result = isBare
+      ? await syncActiveToTargets(machineId, targets)
+      : await syncProfileToTargets(machineId, profileName, targets)
     const failed = result.results.filter((r) => !r.success)
     const success = result.results.filter((r) => r.success)
     removeToast(toastId)
     if (failed.length) {
       const detail = failed.map((f) => `${machineName(f.id)}: ${f.error}`).join('\n')
-      toast(`${profileName} 同步: ${success.length} 成功, ${failed.length} 失败\n${detail}`, 'warning', 6000)
+      toast(`${label} 同步: ${success.length} 成功, ${failed.length} 失败\n${detail}`, 'warning', 6000)
     } else {
-      toast(`${profileName} 已同步到 ${success.map((s) => machineName(s.id)).join(', ')}`, 'success')
+      toast(`${label} 已同步到 ${success.map((s) => machineName(s.id)).join(', ')}`, 'success')
     }
     await loadAll()
   } catch (err) {
@@ -342,6 +346,7 @@ onMounted(async () => {
       v-if="edit.show"
       :machine-id="edit.machineId"
       :profile-name="edit.profileName"
+      :is-bare="edit.isBare"
       @close="edit.show = false"
       @saved="handleEditSaved"
     />
