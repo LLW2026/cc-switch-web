@@ -11,13 +11,9 @@ npm install
 echo "Installing client dependencies..."
 cd client && npm install && npm run build && cd ..
 
-# Create config.json if not exists
-if [ ! -f config.json ]; then
-  cp config.example.json config.json
-  echo ""
-  echo "Created config.json — please edit it with your machine details:"
-  echo "  vim config.json"
-fi
+# Create data directory
+mkdir -p data
+chmod 700 data
 
 echo ""
 echo "Setup complete! Start with:"

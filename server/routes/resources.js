@@ -1,18 +1,23 @@
 const express = require('express');
 const router = express.Router();
-const { loadConfig } = require('../machines');
+const { getMachine } = require('../machines');
 const { exec, execWithStdin } = require('../ssh');
+const { validateName } = require('../middleware');
 
-function getMachine(id) {
-  return loadConfig().find((m) => m.id === id);
+router.param('id', validateName);
+router.param('name', validateName);
+router.param('type', validateName);
+
+function shellEscape(s) {
+  return s.replace(/'/g, "'\\''");
 }
 
 // Resource type definitions
 const RESOURCE_TYPES = [
-  { type: 'skills', dir: 'skills', label: '技能 (Skills)' },
+  { type: 'skills', dir: 'skills', label: 'Skills' },
   { type: 'agents', dir: 'agents', label: 'Agents' },
-  { type: 'commands', dir: 'commands', label: '命令 (Commands)' },
-  { type: 'rules', dir: 'rules', label: '规则 (Rules)' },
+  { type: 'commands', dir: 'commands', label: 'Commands' },
+  { type: 'rules', dir: 'rules', label: 'Rules' },
 ];
 
 // GET /api/machines/:id/resources — list all resource types and their items
@@ -32,17 +37,13 @@ router.get('/:id/resources', async (req, res) => {
     }
   }
 
-  // Plugins: list installed plugin names from installed_plugins.json
   try {
-    const raw = await exec(machine, `cat '${dir}/plugins/installed_plugins.json' 2>/dev/null || echo '{}'`);
+    const raw = await exec(machine, `cat '${shellEscape(dir)}/plugins/installed_plugins.json' 2>/dev/null || echo '{}'`);
     const parsed = JSON.parse(raw);
-    const plugins = Object.keys(parsed.plugins || {}).map((key) => ({
-      name: key,
-      type: 'plugin',
-    }));
-    result.plugins = { label: '插件 (Plugins)', items: plugins };
+    const plugins = Object.keys(parsed.plugins || {}).map((key) => ({ name: key, type: 'plugin' }));
+    result.plugins = { label: 'Plugins', items: plugins };
   } catch {
-    result.plugins = { label: '插件 (Plugins)', items: [] };
+    result.plugins = { label: 'Plugins', items: [] };
   }
 
   res.json(result);
@@ -50,13 +51,10 @@ router.get('/:id/resources', async (req, res) => {
 
 async function listResourceItems(machine, claudeDir, rt) {
   if (rt.type === 'rules') {
-    // Rules are files, not directories
-    const raw = await exec(machine, `ls -1 '${claudeDir}/${rt.dir}/' 2>/dev/null || true`);
+    const raw = await exec(machine, `ls -1 '${shellEscape(claudeDir)}/${shellEscape(rt.dir)}/' 2>/dev/null || true`);
     return raw ? raw.split('\n').filter(Boolean).map((f) => ({ name: f, type: 'file' })) : [];
   }
-
-  // Skills, agents, commands are directories
-  const raw = await exec(machine, `ls -1d '${claudeDir}/${rt.dir}'/*/ 2>/dev/null | xargs -I{} basename {} || true`);
+  const raw = await exec(machine, `ls -1d '${shellEscape(claudeDir)}/${shellEscape(rt.dir)}'/*/ 2>/dev/null | xargs -I{} basename {} || true`);
   return raw ? raw.split('\n').filter(Boolean).map((d) => ({ name: d.replace(/\/$/, ''), type: 'directory' })) : [];
 }
 
@@ -66,7 +64,7 @@ router.post('/:id/resources/:type/:name/sync', async (req, res) => {
   if (!sourceMachine) return res.status(404).json({ error: 'Machine not found' });
 
   const { type, name } = req.params;
-  const { targets } = req.body; // array of machine ids
+  const { targets } = req.body;
   if (!targets || !Array.isArray(targets) || targets.length === 0) {
     return res.status(400).json({ error: 'targets array required' });
   }
@@ -77,15 +75,12 @@ router.post('/:id/resources/:type/:name/sync', async (req, res) => {
   try {
     const results = [];
     if (type === 'plugins') {
-      // Sync installed_plugins.json entry — not the whole cache
       results.push(...await syncPluginsEntry(sourceMachine, name, targets));
     } else if (rt) {
       const srcDir = `${sourceMachine.claudeDir}/${rt.dir}/${name}`;
-      // Pack source as tar, send to each target
       const isDir = type !== 'rules';
       results.push(...await syncResource(sourceMachine, srcDir, `${rt.dir}/${name}`, targets, isDir));
     }
-
     res.json({ type, name, results });
   } catch (err) {
     res.status(500).json({ error: err.message });
@@ -107,8 +102,8 @@ router.post('/:id/resources/sync-all', async (req, res) => {
   for (const rt of RESOURCE_TYPES) {
     try {
       const raw = await exec(sourceMachine, rt.type === 'rules'
-        ? `ls -1 '${sourceMachine.claudeDir}/${rt.dir}/' 2>/dev/null || true`
-        : `ls -1d '${sourceMachine.claudeDir}/${rt.dir}'/*/ 2>/dev/null | xargs -I{} basename {} || true`
+        ? `ls -1 '${shellEscape(sourceMachine.claudeDir)}/${shellEscape(rt.dir)}/' 2>/dev/null || true`
+        : `ls -1d '${shellEscape(sourceMachine.claudeDir)}/${shellEscape(rt.dir)}'/*/ 2>/dev/null | xargs -I{} basename {} || true`
       );
       const items = raw ? raw.split('\n').filter(Boolean) : [];
       const isDir = rt.type !== 'rules';
@@ -126,7 +121,6 @@ router.post('/:id/resources/sync-all', async (req, res) => {
     } catch {}
   }
 
-  // Sync plugins installed_plugins.json
   try {
     const pluginResults = await syncPluginsConfig(sourceMachine, targets);
     results.push({ type: 'plugins', name: 'installed_plugins.json', results: pluginResults });
@@ -137,19 +131,23 @@ router.post('/:id/resources/sync-all', async (req, res) => {
 
 // Sync a directory or file using tar piped via stdin
 async function syncResource(sourceMachine, srcPath, relPath, targetIds, isDir) {
-  // Read source as raw tar data
   const tarFlag = isDir ? 'czf -' : 'cf -';
-  const srcArg = isDir ? `-C '${srcPath.replace(/\/[^/]+$/, '')}' '${srcPath.split('/').pop()}'` : `'${srcPath}'`;
+  const srcBase = srcPath.split('/').pop();
+  const srcParent = srcPath.replace(/\/[^/]+$/, '');
+  const srcArg = isDir ? `-C '${shellEscape(srcParent)}' '${shellEscape(srcBase)}'` : `'${shellEscape(srcPath)}'`;
   const tarCmd = `tar ${tarFlag} ${srcArg} 2>/dev/null`;
 
   let tarData;
   try {
     if (sourceMachine.local) {
-      // Local: get raw binary buffer
-      const { execSync: execSyncCb } = require('child_process');
-      tarData = execSyncCb(tarCmd, { maxBuffer: 50 * 1024 * 1024 });
+      const { exec: execCb } = require('child_process');
+      tarData = await new Promise((resolve, reject) => {
+        execCb(tarCmd, { maxBuffer: 50 * 1024 * 1024 }, (err, stdout) => {
+          if (err) reject(err);
+          else resolve(stdout);
+        });
+      });
     } else {
-      // Remote: get base64 and decode
       const b64 = await exec(sourceMachine, `${tarCmd} | base64 -w0`);
       if (!b64 || b64.length < 10) {
         return targetIds.map((id) => ({ id, success: false, error: 'Source not found or empty' }));
@@ -171,12 +169,9 @@ async function syncResource(sourceMachine, srcPath, relPath, targetIds, isDir) {
 
     try {
       const parentDir = `${targetMachine.claudeDir}/${relPath.split('/').slice(0, -1).join('/')}`;
-
-      // Ensure parent dir exists, then extract tar from stdin
       const extractCmd = isDir
-        ? `mkdir -p '${parentDir}' && tar xzf - -C '${parentDir}'`
-        : `mkdir -p '${parentDir}' && cat > '${targetMachine.claudeDir}/${relPath}'`;
-
+        ? `mkdir -p '${shellEscape(parentDir)}' && tar xzf - -C '${shellEscape(parentDir)}'`
+        : `mkdir -p '${shellEscape(parentDir)}' && cat > '${shellEscape(targetMachine.claudeDir)}/${shellEscape(relPath)}'`;
       await execWithStdin(targetMachine, extractCmd, tarData);
       results.push({ id: targetId, success: true });
     } catch (err) {
@@ -188,10 +183,8 @@ async function syncResource(sourceMachine, srcPath, relPath, targetIds, isDir) {
 
 // Sync a plugin entry from installed_plugins.json
 async function syncPluginsEntry(sourceMachine, pluginName, targetIds) {
-  const raw = await exec(sourceMachine, `cat '${sourceMachine.claudeDir}/plugins/installed_plugins.json'`);
+  const raw = await exec(sourceMachine, `cat '${shellEscape(sourceMachine.claudeDir)}/plugins/installed_plugins.json'`);
   const sourceConfig = JSON.parse(raw);
-
-  // Find the plugin entry
   const pluginEntry = sourceConfig.plugins?.[pluginName];
   if (!pluginEntry) return targetIds.map((id) => ({ id, success: false, error: `Plugin '${pluginName}' not found` }));
 
@@ -201,21 +194,17 @@ async function syncPluginsEntry(sourceMachine, pluginName, targetIds) {
     if (!targetMachine) { results.push({ id: targetId, success: false, error: 'Machine not found' }); continue; }
 
     try {
-      // Read target installed_plugins.json
       let targetConfig = { version: 2, plugins: {} };
       try {
-        const targetRaw = await exec(targetMachine, `cat '${targetMachine.claudeDir}/plugins/installed_plugins.json'`);
+        const targetRaw = await exec(targetMachine, `cat '${shellEscape(targetMachine.claudeDir)}/plugins/installed_plugins.json'`);
         targetConfig = JSON.parse(targetRaw);
       } catch {}
 
-      // Merge plugin entry
       if (!targetConfig.plugins) targetConfig.plugins = {};
       targetConfig.plugins[pluginName] = pluginEntry;
 
-      // Write back
       const b64 = Buffer.from(JSON.stringify(targetConfig, null, 2)).toString('base64');
-      await exec(targetMachine, `mkdir -p '${targetMachine.claudeDir}/plugins' && echo '${b64}' | base64 -d > '${targetMachine.claudeDir}/plugins/installed_plugins.json'`);
-
+      await exec(targetMachine, `mkdir -p '${shellEscape(targetMachine.claudeDir)}/plugins' && echo '${b64}' | base64 -d > '${shellEscape(targetMachine.claudeDir)}/plugins/installed_plugins.json'`);
       results.push({ id: targetId, success: true });
     } catch (err) {
       results.push({ id: targetId, success: false, error: err.message });
@@ -226,7 +215,7 @@ async function syncPluginsEntry(sourceMachine, pluginName, targetIds) {
 
 // Sync entire installed_plugins.json
 async function syncPluginsConfig(sourceMachine, targetIds) {
-  const raw = await exec(sourceMachine, `cat '${sourceMachine.claudeDir}/plugins/installed_plugins.json' 2>/dev/null || echo '{}'`);
+  const raw = await exec(sourceMachine, `cat '${shellEscape(sourceMachine.claudeDir)}/plugins/installed_plugins.json' 2>/dev/null || echo '{}'`);
   const b64 = Buffer.from(raw).toString('base64');
 
   const results = [];
@@ -235,7 +224,7 @@ async function syncPluginsConfig(sourceMachine, targetIds) {
     if (!targetMachine) { results.push({ id: targetId, success: false, error: 'Machine not found' }); continue; }
 
     try {
-      await exec(targetMachine, `mkdir -p '${targetMachine.claudeDir}/plugins' && echo '${b64}' | base64 -d > '${targetMachine.claudeDir}/plugins/installed_plugins.json'`);
+      await exec(targetMachine, `mkdir -p '${shellEscape(targetMachine.claudeDir)}/plugins' && echo '${b64}' | base64 -d > '${shellEscape(targetMachine.claudeDir)}/plugins/installed_plugins.json'`);
       results.push({ id: targetId, success: true });
     } catch (err) {
       results.push({ id: targetId, success: false, error: err.message });

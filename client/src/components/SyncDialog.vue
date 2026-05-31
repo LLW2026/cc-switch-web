@@ -20,13 +20,19 @@ const targets = () => props.machines.filter((m) => m.id !== props.sourceId && m.
 </script>
 
 <template>
-  <div class="fixed inset-0 bg-black/40 flex items-center justify-center z-50" @click.self="emit('close')">
+  <Teleport to="body">
+  <div class="fixed inset-0 bg-black/40 flex items-center justify-center z-50">
     <div class="bg-white rounded-xl shadow-2xl w-full max-w-md">
-      <div class="px-5 py-4 border-b">
-        <h3 class="font-semibold text-gray-800">同步配置</h3>
-        <p class="text-xs text-gray-500 mt-1">
-          将 <strong>{{ sourceName }}</strong> 的当前配置推送到：
-        </p>
+      <div class="px-5 py-4 border-b flex items-center justify-between">
+        <div>
+          <h3 class="font-semibold text-gray-800">同步配置</h3>
+          <p class="text-xs text-gray-500 mt-1">
+            将 <strong>{{ sourceName }}</strong> 的当前配置推送到：
+          </p>
+        </div>
+        <button @click="emit('close')" class="w-8 h-8 flex items-center justify-center rounded-lg text-gray-400 hover:text-gray-600 hover:bg-gray-100 transition">
+          <svg class="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M6 18L18 6M6 6l12 12"/></svg>
+        </button>
       </div>
       <div class="px-5 py-4 space-y-2">
         <label
@@ -64,4 +70,5 @@ const targets = () => props.machines.filter((m) => m.id !== props.sourceId && m.
       </div>
     </div>
   </div>
+  </Teleport>
 </template>

@@ -1,10 +1,16 @@
 const express = require('express');
 const router = express.Router();
-const { loadConfig } = require('../machines');
+const { getMachine, loadConfig } = require('../machines');
 const { exec, fixEncoding } = require('../ssh');
+const { validateName } = require('../middleware');
 
-function getMachine(id) {
-  return loadConfig().find((m) => m.id === id);
+// Apply validateName to all routes with :id or :name params
+router.param('id', validateName);
+router.param('name', validateName);
+
+// Helper: escape a string for safe use in single-quoted shell argument
+function shellEscape(s) {
+  return s.replace(/'/g, "'\\''");
 }
 
 // GET /api/machines/:id/profiles — list profiles + active profile
@@ -14,49 +20,33 @@ router.get('/:id/profiles', async (req, res) => {
 
   try {
     const dir = machine.claudeDir;
-    const listCmd = `ls -1 ${dir}/settings.json.* 2>/dev/null | xargs -I{} basename {}`;
-    const raw = await exec(machine, listCmd);
+    const raw = await exec(machine, `ls -1 ${dir}/settings.json.* 2>/dev/null | xargs -I{} basename {}`);
     const files = raw ? raw.split('\n').filter(Boolean) : [];
 
-    // Read current active settings.json to determine which profile matches
-    let activeContent = '';
+    // Read active settings.json
+    let activeEnv = '';
     try {
-      activeContent = await exec(machine, `cat ${dir}/settings.json`);
+      const activeContent = await exec(machine, `cat '${shellEscape(dir)}/settings.json'`);
+      const activeJson = JSON.parse(fixEncoding(activeContent));
+      activeEnv = JSON.stringify(activeJson.env || {});
     } catch { /* no active settings */ }
 
+    // Read all profile contents in one pass, cache for env comparison
+    const profileContents = {};
     const profiles = [];
     for (const file of files) {
-      // settings.json.xxx → xxx
       const name = file.replace('settings.json.', '');
-      // Skip .bak files (auto-backups from switch/edit)
       if (name.includes('.bak.') || name.startsWith('bak.') || name === 'backup') continue;
 
       try {
-        const content = await exec(machine, `cat '${dir}/${file}'`);
-        profiles.push({
-          name,
-          file,
-          active: false, // will compare below
-        });
+        const content = await exec(machine, `cat '${shellEscape(dir)}/${shellEscape(file)}'`);
+        profileContents[name] = content;
+        const profileJson = JSON.parse(fixEncoding(content));
+        const profileEnv = JSON.stringify(profileJson.env || {});
+        profiles.push({ name, file, active: !!(activeEnv && profileEnv === activeEnv) });
       } catch {
         profiles.push({ name, file, active: false, error: 'read failed' });
       }
-    }
-
-    // Determine active profile by comparing env block (core identity)
-    let activeEnv = '';
-    try {
-      const activeJson = JSON.parse(fixEncoding(activeContent));
-      activeEnv = JSON.stringify(activeJson.env || {});
-    } catch {}
-
-    for (const p of profiles) {
-      try {
-        const content = await exec(machine, `cat '${dir}/${p.file}'`);
-        const profileJson = JSON.parse(fixEncoding(content));
-        const profileEnv = JSON.stringify(profileJson.env || {});
-        if (activeEnv && profileEnv === activeEnv) p.active = true;
-      } catch {}
     }
 
     res.json({ machine: machine.id, profiles, activeContent: null });
@@ -72,12 +62,12 @@ router.get('/:id/profiles/:name', async (req, res) => {
 
   try {
     const file = `settings.json.${req.params.name}`;
-    const raw = await exec(machine, `cat '${machine.claudeDir}/${file}'`);
+    const raw = await exec(machine, `cat '${shellEscape(machine.claudeDir)}/${shellEscape(file)}'`);
     const content = fixEncoding(raw);
     let json;
     try { json = JSON.parse(content); } catch { json = content; }
     res.json({ name: req.params.name, content: json });
-  } catch (err) {
+  } catch {
     res.status(404).json({ error: `Profile '${req.params.name}' not found` });
   }
 });
@@ -95,17 +85,13 @@ router.post('/:id/profiles', async (req, res) => {
   const file = `${dir}/settings.json.${name}`;
 
   try {
-    // Check if already exists
-    const exists = await exec(machine, `test -f '${file}' && echo yes || echo no`).then((r) => r === 'yes');
+    const exists = await exec(machine, `test -f '${shellEscape(file)}' && echo yes || echo no`).then((r) => r === 'yes');
     if (exists) return res.status(409).json({ error: `Profile '${name}' already exists` });
 
-    // Validate JSON
     const parsed = JSON.parse(content);
     const json = JSON.stringify(parsed, null, 2);
-
-    // Write via base64 to avoid escaping issues
     const b64 = Buffer.from(json).toString('base64');
-    await exec(machine, `echo '${b64}' | base64 -d > '${file}'`);
+    await exec(machine, `echo '${b64}' | base64 -d > '${shellEscape(file)}'`);
 
     res.json({ success: true, name, file: `settings.json.${name}` });
   } catch (err) {
@@ -125,20 +111,14 @@ router.put('/:id/profiles/:name', async (req, res) => {
   const file = `${machine.claudeDir}/settings.json.${req.params.name}`;
 
   try {
-    // Verify profile exists
-    await exec(machine, `test -f '${file}'`);
-
-    // Validate JSON
+    await exec(machine, `test -f '${shellEscape(file)}'`);
     const parsed = JSON.parse(content);
     const json = JSON.stringify(parsed, null, 2);
 
-    // Backup before edit
     const ts = new Date().toISOString().replace(/[:.]/g, '-').slice(0, 19);
-    await exec(machine, `cp '${file}' '${file}.bak.${ts}'`);
-
-    // Write updated content
+    await exec(machine, `cp '${shellEscape(file)}' '${shellEscape(file)}.bak.${ts}'`);
     const b64 = Buffer.from(json).toString('base64');
-    await exec(machine, `echo '${b64}' | base64 -d > '${file}'`);
+    await exec(machine, `echo '${b64}' | base64 -d > '${shellEscape(file)}'`);
 
     res.json({ success: true, name: req.params.name, backup: `settings.json.${req.params.name}.bak.${ts}` });
   } catch (err) {
@@ -156,10 +136,8 @@ router.delete('/:id/profiles/:name', async (req, res) => {
   const file = `${machine.claudeDir}/settings.json.${req.params.name}`;
 
   try {
-    // Verify exists
-    await exec(machine, `test -f '${file}'`);
-    // Delete
-    await exec(machine, `rm '${file}'`);
+    await exec(machine, `test -f '${shellEscape(file)}'`);
+    await exec(machine, `rm '${shellEscape(file)}'`);
     res.json({ success: true, name: req.params.name });
   } catch (err) {
     if (err.message.includes('Exit code 1')) return res.status(404).json({ error: `Profile '${req.params.name}' not found` });
@@ -181,7 +159,7 @@ router.post('/:id/profiles/:name/sync', async (req, res) => {
   const file = `settings.json.${profileName}`;
 
   try {
-    const content = await exec(sourceMachine, `cat '${sourceMachine.claudeDir}/${file}'`);
+    const content = await exec(sourceMachine, `cat '${shellEscape(sourceMachine.claudeDir)}/${shellEscape(file)}'`);
     const b64 = Buffer.from(content).toString('base64');
 
     const results = [];
@@ -189,7 +167,7 @@ router.post('/:id/profiles/:name/sync', async (req, res) => {
       const target = getMachine(targetId);
       if (!target) { results.push({ id: targetId, success: false, error: 'Machine not found' }); continue; }
       try {
-        await exec(target, `echo '${b64}' | base64 -d > '${target.claudeDir}/${file}'`);
+        await exec(target, `echo '${b64}' | base64 -d > '${shellEscape(target.claudeDir)}/${shellEscape(file)}'`);
         results.push({ id: targetId, success: true });
       } catch (err) {
         results.push({ id: targetId, success: false, error: err.message });
@@ -202,7 +180,7 @@ router.post('/:id/profiles/:name/sync', async (req, res) => {
   }
 });
 
-// POST /api/machines/:id/profiles/:name/sync-all — sync a profile to all machines
+// POST /api/machines/:id/profiles/:name/sync-all — sync a profile to all machines (excluding source)
 router.post('/:id/profiles/:name/sync-all', async (req, res) => {
   const sourceMachine = getMachine(req.params.id);
   if (!sourceMachine) return res.status(404).json({ error: 'Machine not found' });
@@ -211,14 +189,14 @@ router.post('/:id/profiles/:name/sync-all', async (req, res) => {
   const file = `settings.json.${profileName}`;
 
   try {
-    const content = await exec(sourceMachine, `cat '${sourceMachine.claudeDir}/${file}'`);
+    const content = await exec(sourceMachine, `cat '${shellEscape(sourceMachine.claudeDir)}/${shellEscape(file)}'`);
     const b64 = Buffer.from(content).toString('base64');
 
-    const allMachines = loadConfig();
+    const allMachines = loadConfig().filter((m) => m.id !== sourceMachine.id);
     const results = [];
     for (const target of allMachines) {
       try {
-        await exec(target, `echo '${b64}' | base64 -d > '${target.claudeDir}/${file}'`);
+        await exec(target, `echo '${b64}' | base64 -d > '${shellEscape(target.claudeDir)}/${shellEscape(file)}'`);
         results.push({ id: target.id, success: true });
       } catch (err) {
         results.push({ id: target.id, success: false, error: err.message });
@@ -237,12 +215,12 @@ router.get('/:id/active', async (req, res) => {
   if (!machine) return res.status(404).json({ error: 'Machine not found' });
 
   try {
-    const raw = await exec(machine, `cat '${machine.claudeDir}/settings.json'`);
+    const raw = await exec(machine, `cat '${shellEscape(machine.claudeDir)}/settings.json'`);
     const content = fixEncoding(raw);
     let json;
     try { json = JSON.parse(content); } catch { json = content; }
     res.json({ content: json });
-  } catch (err) {
+  } catch {
     res.status(404).json({ error: 'No active settings.json' });
   }
 });

@@ -7,6 +7,31 @@ export async function fetchMachines() {
   return data
 }
 
+export async function fetchConfig() {
+  const { data } = await api.get('/config')
+  return data
+}
+
+export async function addMachine(machine) {
+  const { data } = await api.post('/machines', machine)
+  return data
+}
+
+export async function removeMachine(id) {
+  const { data } = await api.delete(`/machines/${id}`)
+  return data
+}
+
+export async function updateMachine(id, updates) {
+  const { data } = await api.put(`/machines/${id}`, updates)
+  return data
+}
+
+export async function healthCheck(id) {
+  const { data } = await api.get(`/machines/${id}/health`)
+  return data
+}
+
 export async function fetchProfiles(machineId) {
   const { data } = await api.get(`/machines/${machineId}/profiles`)
   return data

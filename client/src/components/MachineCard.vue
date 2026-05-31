@@ -3,18 +3,13 @@ const props = defineProps({
   machine: { type: Object, required: true },
 })
 
-const emit = defineEmits(['switch', 'edit', 'delete', 'sync', 'resource-sync'])
+const emit = defineEmits(['switch', 'edit', 'delete', 'sync', 'profile-sync', 'resource-sync', 'remove', 'edit-machine'])
 
 function profileLabel(name) {
-  const labels = {
-    ali: '阿里云 / GLM-5',
-    GAC: 'GAC Code',
-    GLM: 'GLM (小米)',
-    PP_HK: 'PP HK',
-    PP_SON: 'PP Sonnet',
-    backup: 'Backup',
+  if (props.machine.profileAliases && props.machine.profileAliases[name]) {
+    return props.machine.profileAliases[name]
   }
-  return labels[name] || name
+  return name
 }
 </script>
 
@@ -23,24 +18,38 @@ function profileLabel(name) {
     <!-- Header -->
     <div class="px-5 py-4 border-b flex items-center justify-between">
       <div>
-        <h2 class="font-semibold text-gray-800">{{ machine.name }}</h2>
+        <div class="flex items-center gap-2">
+          <h2 class="font-semibold text-gray-800">{{ machine.name }}</h2>
+          <span
+            v-if="machine.local"
+            class="inline-flex items-center text-xs font-medium px-2 py-0.5 rounded-full bg-blue-50 text-blue-700"
+          >
+            本机
+          </span>
+        </div>
         <p class="text-xs text-gray-400 mt-0.5">{{ machine.host }}</p>
       </div>
       <span
         :class="[
           'inline-flex items-center gap-1.5 text-xs font-medium px-2.5 py-1 rounded-full',
-          machine.online
-            ? 'bg-green-50 text-green-700'
-            : 'bg-red-50 text-red-600',
+          machine.online === null
+            ? 'bg-yellow-50 text-yellow-700'
+            : machine.online
+              ? 'bg-green-50 text-green-700'
+              : 'bg-red-50 text-red-600',
         ]"
       >
         <span
           :class="[
             'w-1.5 h-1.5 rounded-full',
-            machine.online ? 'bg-green-500' : 'bg-red-400',
+            machine.online === null
+              ? 'bg-yellow-400 animate-pulse'
+              : machine.online
+                ? 'bg-green-500'
+                : 'bg-red-400',
           ]"
         />
-        {{ machine.online ? '在线' : '离线' }}
+        {{ machine.online === null ? '检测中...' : machine.online ? '在线' : '离线' }}
       </span>
     </div>
 
@@ -89,6 +98,14 @@ function profileLabel(name) {
               编辑
             </button>
             <button
+              v-if="machine.online"
+              @click="emit('profile-sync', machine.id, p.name)"
+              class="text-xs text-green-600 hover:text-green-700 px-1.5 py-0.5 rounded"
+              title="同步到其他机器"
+            >
+              同步
+            </button>
+            <button
               v-if="!p.active && machine.online"
               @click="emit('switch', machine.id, p.name)"
               class="text-xs text-blue-500 hover:text-blue-700 px-1.5 py-0.5 rounded font-medium"
@@ -111,21 +128,40 @@ function profileLabel(name) {
 
     <!-- Actions -->
     <div
-      v-if="machine.online"
       class="px-5 py-3 border-t bg-gray-50/50 flex items-center justify-between"
     >
-      <button
-        @click="emit('resource-sync', machine.id, machine.name)"
-        class="text-xs text-purple-600 hover:text-purple-800 px-3 py-1.5 rounded-lg hover:bg-white transition border border-purple-200"
-      >
-        资源同步
-      </button>
-      <button
-        @click="emit('sync', machine.id, machine.name)"
-        class="text-xs text-gray-500 hover:text-gray-700 px-3 py-1.5 rounded-lg hover:bg-white transition border"
-      >
-        同步到其他机器
-      </button>
+      <div class="flex items-center gap-2">
+        <button
+          v-if="machine.online"
+          @click="emit('resource-sync', machine.id, machine.name)"
+          class="text-xs text-purple-600 hover:text-purple-800 px-3 py-1.5 rounded-lg hover:bg-white transition border border-purple-200"
+        >
+          资源同步
+        </button>
+        <button
+          v-if="machine.online"
+          @click="emit('sync', machine.id, machine.name)"
+          class="text-xs text-gray-500 hover:text-gray-700 px-3 py-1.5 rounded-lg hover:bg-white transition border"
+        >
+          同步到其他机器
+        </button>
+      </div>
+      <div class="flex items-center gap-2">
+        <button
+          v-if="!machine.local"
+          @click="emit('edit-machine', machine)"
+          class="text-xs text-gray-500 hover:text-gray-700 px-3 py-1.5 rounded-lg hover:bg-white transition border"
+        >
+          编辑
+        </button>
+        <button
+          v-if="!machine.local"
+          @click="emit('remove', machine.id, machine.name)"
+          class="text-xs text-red-500 hover:text-red-700 px-3 py-1.5 rounded-lg hover:bg-white transition"
+        >
+          移除
+        </button>
+      </div>
     </div>
   </div>
 </template>

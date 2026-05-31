@@ -1,29 +1,3 @@
 {
-  "port": 9100,
-  "machines": [
-    {
-      "id": "local",
-      "name": "Local Machine",
-      "host": "localhost",
-      "port": 22,
-      "user": "your_username",
-      "local": true
-    },
-    {
-      "id": "server1",
-      "name": "Server 1",
-      "host": "192.168.1.100",
-      "port": 22,
-      "user": "deploy",
-      "keyPath": "~/.ssh/id_ed25519"
-    },
-    {
-      "id": "server2",
-      "name": "Server 2",
-      "host": "192.168.1.101",
-      "port": 22,
-      "user": "deploy",
-      "keyPath": "~/.ssh/id_ed25519"
-    }
-  ]
+  "port": 9100
 }

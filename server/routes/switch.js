@@ -1,10 +1,14 @@
 const express = require('express');
 const router = express.Router();
-const { loadConfig } = require('../machines');
+const { getMachine } = require('../machines');
 const { exec } = require('../ssh');
+const { validateName } = require('../middleware');
 
-function getMachine(id) {
-  return loadConfig().find((m) => m.id === id);
+router.param('id', validateName);
+router.param('name', validateName);
+
+function shellEscape(s) {
+  return s.replace(/'/g, "'\\''");
 }
 
 // POST /api/machines/:id/switch/:name — switch to a profile
@@ -18,16 +22,10 @@ router.post('/:id/switch/:name', async (req, res) => {
   const activeFile = `${dir}/settings.json`;
 
   try {
-    // Verify profile exists
-    await exec(machine, `test -f '${profileFile}'`);
-
-    // Backup current settings.json with timestamp
+    await exec(machine, `test -f '${shellEscape(profileFile)}'`);
     const ts = new Date().toISOString().replace(/[:.]/g, '-').slice(0, 19);
-    await exec(machine, `cp '${activeFile}' '${activeFile}.bak.${ts}'`);
-
-    // Copy profile to active
-    await exec(machine, `cp '${profileFile}' '${activeFile}'`);
-
+    await exec(machine, `cp '${shellEscape(activeFile)}' '${shellEscape(activeFile)}.bak.${ts}'`);
+    await exec(machine, `cp '${shellEscape(profileFile)}' '${shellEscape(activeFile)}'`);
     res.json({ success: true, switchedTo: profileName, backup: `settings.json.bak.${ts}` });
   } catch (err) {
     res.status(500).json({ error: err.message });
@@ -39,14 +37,14 @@ router.post('/:id/sync', async (req, res) => {
   const sourceMachine = getMachine(req.params.id);
   if (!sourceMachine) return res.status(404).json({ error: 'Source machine not found' });
 
-  const { targets } = req.body; // array of machine ids
+  const { targets } = req.body;
   if (!targets || !Array.isArray(targets) || targets.length === 0) {
     return res.status(400).json({ error: 'targets array required' });
   }
 
   try {
-    // Read source active config
-    const sourceConfig = await exec(sourceMachine, `cat '${sourceMachine.claudeDir}/settings.json'`);
+    const sourceConfig = await exec(sourceMachine, `cat '${shellEscape(sourceMachine.claudeDir)}/settings.json'`);
+    const b64 = Buffer.from(sourceConfig).toString('base64');
 
     const results = [];
     for (const targetId of targets) {
@@ -55,17 +53,11 @@ router.post('/:id/sync', async (req, res) => {
         results.push({ id: targetId, success: false, error: 'Machine not found' });
         continue;
       }
-
       try {
         const dir = targetMachine.claudeDir;
-        // Backup target
         const ts = new Date().toISOString().replace(/[:.]/g, '-').slice(0, 19);
-        await exec(targetMachine, `cp '${dir}/settings.json' '${dir}/settings.json.bak.${ts}'`);
-
-        // Write source config to target — use base64 to avoid escaping issues
-        const b64 = Buffer.from(sourceConfig).toString('base64');
-        await exec(targetMachine, `echo '${b64}' | base64 -d > '${dir}/settings.json'`);
-
+        await exec(targetMachine, `cp '${shellEscape(dir)}/settings.json' '${shellEscape(dir)}/settings.json.bak.${ts}'`);
+        await exec(targetMachine, `echo '${b64}' | base64 -d > '${shellEscape(dir)}/settings.json'`);
         results.push({ id: targetId, success: true });
       } catch (err) {
         results.push({ id: targetId, success: false, error: err.message });

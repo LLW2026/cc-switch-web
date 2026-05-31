@@ -8,6 +8,11 @@ const props = defineProps({
 })
 const emit = defineEmits(['close', 'saved'])
 
+function machineName(id) {
+  const m = machines.value.find((m) => m.id === id)
+  return m ? m.name : id
+}
+
 const name = ref(props.profileName)
 const content = ref('')
 const loading = ref(true)
@@ -25,7 +30,7 @@ onMounted(async () => {
       fetchMachines(),
     ])
     content.value = typeof data.content === 'string' ? data.content : JSON.stringify(data.content, null, 2)
-    machines.value = machs.filter((m) => m.online)
+    machines.value = machs.filter((m) => m.online && m.id !== props.machineId)
   } catch (err) {
     error.value = err.response?.data?.error || err.message
   } finally {
@@ -74,7 +79,7 @@ async function handleSave() {
       const result = await syncProfileToTargets(props.machineId, targetName, syncTargets.value)
       const failed = result.results.filter((r) => !r.success)
       if (failed.length) {
-        error.value = `已保存，但同步到部分机器失败: ${failed.map((f) => f.id).join(', ')}`
+        error.value = `已保存，但同步到部分机器失败: ${failed.map((f) => machineName(f.id)).join(', ')}`
         saving.value = false
         emit('saved')
         return
@@ -91,11 +96,17 @@ async function handleSave() {
 </script>
 
 <template>
-  <div class="fixed inset-0 bg-black/40 flex items-center justify-center z-50" @click.self="emit('close')">
+  <Teleport to="body">
+  <div class="fixed inset-0 bg-black/40 flex items-center justify-center z-50">
     <div class="bg-white rounded-xl shadow-2xl w-full max-w-2xl max-h-[90vh] flex flex-col">
       <div class="px-5 py-4 border-b">
+        <div class="flex items-center justify-between">
         <h3 class="font-semibold text-gray-800">编辑配置</h3>
+        <button @click="emit('close')" class="w-8 h-8 flex items-center justify-center rounded-lg text-gray-400 hover:text-gray-600 hover:bg-gray-100 transition">
+            <svg class="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M6 18L18 6M6 6l12 12"/></svg>
+          </button>
       </div>
+    </div>
 
       <div v-if="loading" class="flex-1 flex items-center justify-center text-gray-400">加载中...</div>
 
@@ -164,4 +175,5 @@ async function handleSave() {
       </div>
     </div>
   </div>
+  </Teleport>
 </template>

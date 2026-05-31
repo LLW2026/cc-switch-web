@@ -13,7 +13,12 @@ const machines = ref([])
 const loading = ref(true)
 const syncing = ref(null) // { type, name } or 'all'
 const selectedTargets = ref([])
-const message = ref(null)
+const results = ref([]) // detailed sync results
+
+function machineName(id) {
+  const m = machines.value.find((m) => m.id === id)
+  return m ? m.name : id
+}
 
 const TYPE_ORDER = ['skills', 'agents', 'commands', 'rules']
 
@@ -27,7 +32,7 @@ onMounted(async () => {
     machines.value = machs.filter((m) => m.id !== props.machineId && m.online)
     selectedTargets.value = machines.value.map((m) => m.id)
   } catch (err) {
-    message.value = { type: 'error', text: err.message }
+    results.value = [{ type: 'error', text: `加载失败: ${err.message}` }]
   } finally {
     loading.value = false
   }
@@ -41,21 +46,25 @@ function toggleTarget(id) {
 
 async function handleSync(type, name) {
   if (selectedTargets.value.length === 0) {
-    message.value = { type: 'error', text: '请先选择目标机器' }
+    results.value = [{ type: 'error', text: '请先选择目标机器' }]
     return
   }
   syncing.value = { type, name }
-  message.value = null
+  results.value = []
   try {
     const result = await syncResource(props.machineId, type, name, selectedTargets.value)
     const failed = result.results.filter((r) => !r.success)
+    const success = result.results.filter((r) => r.success)
     if (failed.length) {
-      message.value = { type: 'warn', text: `部分失败: ${failed.map((f) => f.id).join(', ')}` }
+      results.value = [
+        { type: 'success', text: `${type}/${name} → ${success.map((s) => machineName(s.id)).join(', ')} 成功` },
+        ...failed.map((f) => ({ type: 'error', text: `${type}/${name} → ${machineName(f.id)}: ${f.error}` })),
+      ]
     } else {
-      message.value = { type: 'success', text: `${type}/${name} 已同步` }
+      results.value = [{ type: 'success', text: `${type}/${name} 已同步到 ${success.map((s) => machineName(s.id)).join(', ')}` }]
     }
   } catch (err) {
-    message.value = { type: 'error', text: err.response?.data?.error || err.message }
+    results.value = [{ type: 'error', text: `${type}/${name} 同步失败: ${err.response?.data?.error || err.message}` }]
   } finally {
     syncing.value = null
   }
@@ -63,22 +72,40 @@ async function handleSync(type, name) {
 
 async function handleSyncAll() {
   if (selectedTargets.value.length === 0) {
-    message.value = { type: 'error', text: '请先选择目标机器' }
+    results.value = [{ type: 'error', text: '请先选择目标机器' }]
     return
   }
   syncing.value = 'all'
-  message.value = null
+  results.value = []
   try {
     const result = await syncAllResources(props.machineId, selectedTargets.value)
     const allResults = result.results || []
-    const failed = allResults.filter((r) => r.results?.some((rr) => !rr.success))
-    if (failed.length) {
-      message.value = { type: 'warn', text: `完成，${failed.length} 项部分失败` }
+    let successCount = 0
+    let failCount = 0
+    const details = []
+
+    for (const r of allResults) {
+      const failed = r.results?.filter((rr) => !rr.success) || []
+      const success = r.results?.filter((rr) => rr.success) || []
+      successCount += success.length
+      failCount += failed.length
+      if (failed.length) {
+        for (const f of failed) {
+          details.push({ type: 'error', text: `${r.type}/${r.name} → ${machineName(f.id)}: ${f.error}` })
+        }
+      }
+    }
+
+    if (failCount > 0) {
+      results.value = [
+        { type: 'warn', text: `完成: ${successCount} 成功, ${failCount} 失败` },
+        ...details,
+      ]
     } else {
-      message.value = { type: 'success', text: `全部 ${allResults.length} 项已同步` }
+      results.value = [{ type: 'success', text: `全部 ${successCount} 项已同步到 ${selectedTargets.value.length} 台机器` }]
     }
   } catch (err) {
-    message.value = { type: 'error', text: err.response?.data?.error || err.message }
+    results.value = [{ type: 'error', text: `同步失败: ${err.response?.data?.error || err.message}` }]
   } finally {
     syncing.value = null
   }
@@ -91,7 +118,7 @@ const totalItems = computed(() =>
 </script>
 
 <template>
-  <div class="fixed inset-0 bg-black/40 flex items-center justify-center z-50" @click.self="emit('close')">
+  <div class="fixed inset-0 bg-black/40 flex items-center justify-center z-50">
     <div class="bg-white rounded-xl shadow-2xl w-full max-w-3xl max-h-[90vh] flex flex-col">
       <!-- Header -->
       <div class="px-5 py-4 border-b flex items-center justify-between">
@@ -99,7 +126,9 @@ const totalItems = computed(() =>
           <h3 class="font-semibold text-gray-800">资源同步 — {{ machineName }}</h3>
           <p class="text-xs text-gray-500 mt-0.5">同步 Skills / Agents / Commands / Rules / Plugins 到其他机器</p>
         </div>
-        <button @click="emit('close')" class="text-gray-400 hover:text-gray-600 text-lg">&times;</button>
+        <button @click="emit('close')" class="w-8 h-8 flex items-center justify-center rounded-lg text-gray-400 hover:text-gray-600 hover:bg-gray-100 transition">
+          <svg class="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M6 18L18 6M6 6l12 12"/></svg>
+        </button>
       </div>
 
       <!-- Loading -->
@@ -130,21 +159,24 @@ const totalItems = computed(() =>
           </div>
         </div>
 
-        <!-- Message -->
-        <div
-          v-if="message"
-          :class="[
-            'mx-5 mt-3 px-3 py-2 rounded-lg text-sm',
-            message.type === 'error' ? 'bg-red-50 text-red-600' :
-            message.type === 'warn' ? 'bg-yellow-50 text-yellow-700' :
-            'bg-green-50 text-green-700',
-          ]"
-        >
-          {{ message.text }}
+        <!-- Results -->
+        <div v-if="results.length > 0" class="mx-5 mt-3 space-y-1">
+          <div
+            v-for="(r, i) in results"
+            :key="i"
+            :class="[
+              'px-3 py-1.5 rounded text-xs',
+              r.type === 'error' ? 'bg-red-50 text-red-600' :
+              r.type === 'warn' ? 'bg-yellow-50 text-yellow-700' :
+              'bg-green-50 text-green-700',
+            ]"
+          >
+            {{ r.text }}
+          </div>
         </div>
 
         <!-- Sync all button -->
-        <div class="px-5 py-3 border-b">
+        <div class="px-5 py-3 border-b mt-2">
           <button
             @click="handleSyncAll"
             :disabled="!!syncing || machines.length === 0"

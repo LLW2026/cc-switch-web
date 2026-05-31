@@ -1,0 +1,12 @@
+version: '3.8'
+services:
+  cc-switch:
+    build: .
+    ports:
+      - "9100:9100"
+    volumes:
+      - ./data:/app/data
+      - ~/.ssh:/root/.ssh:ro
+    environment:
+      - PORT=9100
+    restart: unless-stopped
