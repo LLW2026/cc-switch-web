@@ -20,7 +20,7 @@ Web 版 Claude Code 配置管理工具，用于多台 Linux 服务器的统一�
 ### 1. 克隆并安装
 
 ```bash
-git clone https://github.com/liuwu/cc-switch-web.git
+git clone https://github.com/LLW2026/cc-switch-web.git
 cd cc-switch-web
 chmod +x setup.sh
 ./setup.sh

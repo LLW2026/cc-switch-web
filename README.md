@@ -18,7 +18,7 @@ Web-based Claude Code configuration manager for multi-machine environments. Mana
 ### 1. Clone & Install
 
 ```bash
-git clone https://github.com/liuwu/cc-switch-web.git
+git clone https://github.com/LLW2026/cc-switch-web.git
 cd cc-switch-web
 chmod +x setup.sh
 ./setup.sh
