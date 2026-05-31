@@ -46,17 +46,17 @@ router.get('/:id/profiles', async (req, res) => {
       }
     }
 
-    // If no profiles but settings.json exists, inject a pseudo profile for bare settings
-    let activeContent = null;
+    // If no profiles but settings.json exists, auto-create a default profile
     if (profiles.length === 0 && activeEnv) {
       try {
-        const raw = await exec(machine, `cat '${shellEscape(dir)}/settings.json'`);
-        activeContent = JSON.parse(fixEncoding(raw));
-      } catch { /* ignore */ }
-      profiles.push({ name: '__active__', active: true, isBare: true });
+        const safeName = machine.name.replace(/[^a-zA-Z0-9_-]/g, '-').toLowerCase();
+        const profileName = `${safeName}-default`;
+        await exec(machine, `cp '${shellEscape(dir)}/settings.json' '${shellEscape(dir)}/settings.json.${shellEscape(profileName)}'`);
+        profiles.push({ name: profileName, file: `settings.json.${profileName}`, active: true });
+      } catch { /* ignore creation failure */ }
     }
 
-    res.json({ machine: machine.id, profiles, activeContent });
+    res.json({ machine: machine.id, profiles, activeContent: null });
   } catch (err) {
     res.status(500).json({ error: err.message });
   }
@@ -128,10 +128,26 @@ router.put('/:id/profiles/:name', async (req, res) => {
     const parsed = JSON.parse(content);
     const json = JSON.stringify(parsed, null, 2);
 
+    // Check if this profile is currently active (env matches settings.json)
+    let isActiveProfile = false;
+    try {
+      const activeRaw = await exec(machine, `cat '${shellEscape(machine.claudeDir)}/settings.json'`);
+      const activeJson = JSON.parse(fixEncoding(activeRaw));
+      const oldRaw = await exec(machine, `cat '${shellEscape(file)}'`);
+      const oldJson = JSON.parse(fixEncoding(oldRaw));
+      isActiveProfile = JSON.stringify(activeJson.env || {}) === JSON.stringify(oldJson.env || {});
+    } catch { /* ignore */ }
+
     const ts = new Date().toISOString().replace(/[:.]/g, '-').slice(0, 19);
     await exec(machine, `cp '${shellEscape(file)}' '${shellEscape(file)}.bak.${ts}'`);
     const b64 = Buffer.from(json).toString('base64');
     await exec(machine, `echo '${b64}' | base64 -d > '${shellEscape(file)}'`);
+
+    // If this was the active profile, also update settings.json to stay in sync
+    if (isActiveProfile) {
+      await exec(machine, `cp '${shellEscape(machine.claudeDir)}/settings.json' '${shellEscape(machine.claudeDir)}/settings.json.bak.${ts}'`);
+      await exec(machine, `echo '${b64}' | base64 -d > '${shellEscape(machine.claudeDir)}/settings.json'`);
+    }
 
     res.json({ success: true, name: req.params.name, backup: `settings.json.${req.params.name}.bak.${ts}` });
   } catch (err) {
@@ -184,7 +200,25 @@ router.post('/:id/profiles/:name/sync', async (req, res) => {
       const target = getMachine(targetId);
       if (!target) { results.push({ id: targetId, success: false, error: 'Machine not found' }); continue; }
       try {
+        // Check if this profile is active on target before overwriting
+        let isActiveOnTarget = false;
+        try {
+          const targetActiveRaw = await exec(target, `cat '${shellEscape(target.claudeDir)}/settings.json'`);
+          const targetActiveJson = JSON.parse(fixEncoding(targetActiveRaw));
+          const targetOldRaw = await exec(target, `cat '${shellEscape(target.claudeDir)}/${shellEscape(file)}'`);
+          const targetOldJson = JSON.parse(fixEncoding(targetOldRaw));
+          isActiveOnTarget = JSON.stringify(targetActiveJson.env || {}) === JSON.stringify(targetOldJson.env || {});
+        } catch { /* profile doesn't exist on target yet, not active */ }
+
         await exec(target, `echo '${b64}' | base64 -d > '${shellEscape(target.claudeDir)}/${shellEscape(file)}'`);
+
+        // If this was the active profile on target, also update target's settings.json
+        if (isActiveOnTarget) {
+          try {
+            await exec(target, `echo '${b64}' | base64 -d > '${shellEscape(target.claudeDir)}/settings.json'`);
+          } catch { /* non-critical */ }
+        }
+
         results.push({ id: targetId, success: true });
       } catch (err) {
         results.push({ id: targetId, success: false, error: err.message });
@@ -215,7 +249,25 @@ router.post('/:id/profiles/:name/sync-all', async (req, res) => {
     const results = [];
     for (const target of allMachines) {
       try {
+        // Check if this profile is active on target before overwriting
+        let isActiveOnTarget = false;
+        try {
+          const targetActiveRaw = await exec(target, `cat '${shellEscape(target.claudeDir)}/settings.json'`);
+          const targetActiveJson = JSON.parse(fixEncoding(targetActiveRaw));
+          const targetOldRaw = await exec(target, `cat '${shellEscape(target.claudeDir)}/${shellEscape(file)}'`);
+          const targetOldJson = JSON.parse(fixEncoding(targetOldRaw));
+          isActiveOnTarget = JSON.stringify(targetActiveJson.env || {}) === JSON.stringify(targetOldJson.env || {});
+        } catch { /* profile doesn't exist on target yet, not active */ }
+
         await exec(target, `echo '${b64}' | base64 -d > '${shellEscape(target.claudeDir)}/${shellEscape(file)}'`);
+
+        // If this was the active profile on target, also update target's settings.json
+        if (isActiveOnTarget) {
+          try {
+            await exec(target, `echo '${b64}' | base64 -d > '${shellEscape(target.claudeDir)}/settings.json'`);
+          } catch { /* non-critical */ }
+        }
+
         results.push({ id: target.id, success: true });
       } catch (err) {
         results.push({ id: target.id, success: false, error: err.message });
